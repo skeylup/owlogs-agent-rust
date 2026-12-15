@@ -5,8 +5,10 @@ description = "Sends logs from a Rust application to Owlogs."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-repository.workspace = true
-homepage.workspace = true
+repository = "https://github.com/skeylup/owlogs-agent-rust"
+homepage = "https://www.owlogs.com"
+# Distributed through the public repository, not crates.io.
+publish = false
 
 [dependencies]
 flate2 = "1"

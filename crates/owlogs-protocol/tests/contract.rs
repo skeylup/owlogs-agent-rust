@@ -1,8 +1,8 @@
-//! The contract files in `contract/` are shared by every agent (PHP, Rust) and
+//! The contract files in `contract/` are shared by every agent (PHP, Rust, Go) and
 //! by the server's end-to-end test. This checks them against the Rust protocol.
 //!
 //! `contract/generated/*.json` hold the batches each agent really produces; they
-//! are rewritten by the agents' own tests, never by hand.
+//! are rewritten by the agents' own tests (see `agents/README.md`), never by hand.
 
 use owlogs_protocol::limits::{self, fit_columns, text_columns};
 use owlogs_protocol::{IngestBatch, LogRecord, MAX_LOGS_PER_REQUEST, validate_row};
@@ -52,7 +52,11 @@ fn every_case_is_judged_as_the_file_says() {
 
 #[test]
 fn the_batches_the_agents_produce_are_valid_and_already_fit_the_columns() {
-    for file in ["generated/php-agent.json", "generated/rust-client.json"] {
+    for file in [
+        "generated/php-agent.json",
+        "generated/rust-client.json",
+        "generated/go-agent.json",
+    ] {
         let batch: IngestBatch = serde_json::from_value(contract(file)).expect(file);
 
         assert!(!batch.logs.is_empty(), "{file} has no row");

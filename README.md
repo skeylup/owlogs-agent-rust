@@ -57,7 +57,7 @@ Rows are posted as gzipped JSON to the URL you configure, with your key in the `
 - for errors, a stack trace;
 - `APP_NAME`, `APP_ENV`, `APP_URL` and the git SHA when set.
 
-**The client does not redact anything.** Do not log passwords, tokens or personal data you do not want to send.
+Values whose key contains `password`, `secret`, `token`, `key`, `authorization`, `cookie`, `credit_card` or `two_factor` are replaced by `********` in fields and query strings (`Config::redact_keys`). **Messages, errors and stack traces are sent as written.**
 
 When `OWLOGS_SPOOL_DIR` is set, batches that could not be sent are written to that folder and sent again later.
 

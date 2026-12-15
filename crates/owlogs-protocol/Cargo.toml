@@ -5,8 +5,10 @@ description = "Wire format shared by the Owlogs ingest API and its clients."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-repository.workspace = true
-homepage.workspace = true
+repository = "https://github.com/skeylup/owlogs-agent-rust"
+homepage = "https://www.owlogs.com"
+# Distributed through the public repository, not crates.io.
+publish = false
 
 [dependencies]
 serde.workspace = true

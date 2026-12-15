@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::spool::Spool;
-use crate::{Client, Pause, SendError};
+use crate::{Client, Pause, SendError, redact};
 
 const PAYLOAD_TOO_LARGE: u16 = 413;
 
@@ -73,6 +73,9 @@ pub struct Config {
     /// Folder where batches the network kept refusing, and the rows left at
     /// shutdown, are kept and sent again later. Off when `None`.
     pub spool_dir: Option<PathBuf>,
+    /// Key patterns whose values are hidden before a row is queued; see
+    /// [`redact::DEFAULT_KEYS`]. An empty list turns redaction off.
+    pub redact_keys: Vec<String>,
 }
 
 impl Default for Config {
@@ -84,6 +87,7 @@ impl Default for Config {
             max_attempts: 5,
             defaults: Defaults::default(),
             spool_dir: None,
+            redact_keys: redact::DEFAULT_KEYS.map(str::to_owned).to_vec(),
         }
     }
 }
@@ -104,6 +108,7 @@ pub struct Stats {
 pub struct Reporter {
     commands: mpsc::Sender<Command>,
     stats: Arc<Stats>,
+    redact_keys: Arc<[String]>,
 }
 
 impl Reporter {
@@ -111,6 +116,7 @@ impl Reporter {
     pub fn start(client: Client, config: Config) -> Self {
         let (commands, receiver) = mpsc::channel(config.max_buffer.max(1));
         let stats = Arc::new(Stats::default());
+        let redact_keys: Arc<[String]> = config.redact_keys.clone().into();
         let batch_size = config.batch_size.clamp(1, MAX_LOGS_PER_REQUEST);
         let worker = Worker {
             client,
@@ -124,7 +130,11 @@ impl Reporter {
             stats: Arc::clone(&stats),
         };
         tokio::spawn(worker.run(receiver));
-        Self { commands, stats }
+        Self {
+            commands,
+            stats,
+            redact_keys,
+        }
     }
 
     /// Starts a reporter configured like the PHP agent: `OWLOGS_API_KEY`,
@@ -154,7 +164,8 @@ impl Reporter {
     }
 
     /// Queues a row. When the queue is full the row is dropped and counted.
-    pub fn report(&self, record: LogRecord) {
+    pub fn report(&self, mut record: LogRecord) {
+        redact::redact(&mut record, &self.redact_keys);
         if self
             .commands
             .try_send(Command::Log(Box::new(record)))
@@ -166,7 +177,8 @@ impl Reporter {
 
     /// Queues a row, waiting for room in the queue instead of dropping it
     /// (for producers that can slow down, such as a pipe).
-    pub async fn report_async(&self, record: LogRecord) {
+    pub async fn report_async(&self, mut record: LogRecord) {
+        redact::redact(&mut record, &self.redact_keys);
         if self
             .commands
             .send(Command::Log(Box::new(record)))

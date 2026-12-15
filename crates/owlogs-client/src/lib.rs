@@ -8,6 +8,7 @@
 
 #[cfg(feature = "tracing-layer")]
 pub mod layer;
+pub mod redact;
 pub mod reporter;
 pub mod spool;
 pub mod stacktrace;
@@ -74,6 +75,8 @@ impl Client {
     pub fn with_endpoint(endpoint: impl Into<String>, api_key: impl Into<String>) -> Self {
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
+            // A redirect must not carry the API key elsewhere.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
         Self {
