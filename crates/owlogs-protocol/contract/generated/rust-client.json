@@ -1,0 +1,74 @@
+{
+  "logs": [
+    {
+      "message": "Looking up the report",
+      "level": 200,
+      "level_name": "INFO",
+      "logged_at": "2026-12-13 10:00:00.000",
+      "trace_id": "req-1",
+      "origin": "http",
+      "channel": "contract",
+      "caller_file": "crates/owlogs-client/tests/contract.rs",
+      "caller_line": 67,
+      "caller_method": "contract",
+      "uri": "/reports/7",
+      "http_method": "GET",
+      "app_name": "shop",
+      "app_env": "production",
+      "context": {
+        "order": 42
+      },
+      "runtime": "rust"
+    },
+    {
+      "message": "Café résumé 日本語",
+      "level": 300,
+      "level_name": "WARNING",
+      "logged_at": "2026-12-13 10:00:00.000",
+      "trace_id": "req-1",
+      "origin": "http",
+      "channel": "contract",
+      "caller_file": "crates/owlogs-client/tests/contract.rs",
+      "caller_line": 68,
+      "caller_method": "contract",
+      "uri": "/reports/7",
+      "http_method": "GET",
+      "app_name": "shop",
+      "app_env": "production",
+      "runtime": "rust"
+    },
+    {
+      "message": "No such file or directory",
+      "level": 400,
+      "level_name": "ERROR",
+      "logged_at": "2026-12-13 10:00:00.000",
+      "trace_id": "req-1",
+      "origin": "http",
+      "channel": "laravel::errors",
+      "stacktrace": "core\\io\\error\\Error: No such file or directory\nin src/http/handlers/reports.rs:42",
+      "caller_file": "crates/owlogs-client/tests/contract.rs",
+      "caller_line": 69,
+      "caller_method": "contract",
+      "uri": "/reports/7",
+      "http_method": "GET",
+      "app_name": "shop",
+      "app_env": "production",
+      "context": {
+        "type": "core::io::error::Error",
+        "location": "src/http/handlers/reports.rs:42:31"
+      },
+      "runtime": "rust"
+    },
+    {
+      "message": "Oversized caller",
+      "level": 300,
+      "level_name": "WARNING",
+      "logged_at": "2026-12-13 10:00:00.000",
+      "caller_file": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "caller_method": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "app_name": "shop",
+      "app_env": "production",
+      "runtime": "rust"
+    }
+  ]
+}

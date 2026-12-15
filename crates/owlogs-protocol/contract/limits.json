@@ -1,0 +1,28 @@
+{
+  "max_logs_per_request": 500,
+  "text_columns": {
+    "trace_id": 26,
+    "span_id": 26,
+    "parent_span_id": 26,
+    "origin": 16,
+    "channel": 64,
+    "caller_file": 512,
+    "caller_method": 255,
+    "uri": 2048,
+    "http_method": 8,
+    "route_name": 255,
+    "route_action": 512,
+    "ip": 45,
+    "user_agent": 512,
+    "app_name": 128,
+    "app_env": 32,
+    "app_url": 512,
+    "git_sha": 16,
+    "job_class": 512,
+    "queue_name": 128,
+    "connection_name": 64,
+    "runtime": 16,
+    "level_name": 16
+  },
+  "required_fields": ["message", "level_name", "logged_at"]
+}

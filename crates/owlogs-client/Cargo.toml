@@ -1,0 +1,27 @@
+[package]
+name = "owlogs-client"
+version = "0.1.0"
+description = "Sends logs from a Rust application to Owlogs."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+flate2 = "1"
+owlogs-protocol.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
+
+[features]
+default = ["tracing-layer"]
+tracing-layer = ["dep:tracing-subscriber"]
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }

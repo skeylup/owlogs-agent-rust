@@ -1,0 +1,13 @@
+[package]
+name = "owlogs-protocol"
+version = "0.1.0"
+description = "Wire format shared by the Owlogs ingest API and its clients."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
