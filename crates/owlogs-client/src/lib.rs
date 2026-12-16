@@ -4,7 +4,8 @@
 //! [`Pause`] tells the caller how long to wait before the next one.
 //! [`reporter::Reporter`] batches and sends in the background, and
 //! [`layer::OwlogsLayer`] (feature `tracing-layer`) ships `tracing` events,
-//! which is how a Laravel Rust app plugs in.
+//! which is how a Laravel Rust app plugs in. [`measure`] records named
+//! durations in those rows.
 
 #[cfg(feature = "tracing-layer")]
 mod correlation;
@@ -12,6 +13,8 @@ mod correlation;
 pub mod laravel;
 #[cfg(feature = "tracing-layer")]
 pub mod layer;
+#[cfg(feature = "tracing-layer")]
+pub mod measure;
 pub mod redact;
 pub mod reporter;
 pub mod spool;

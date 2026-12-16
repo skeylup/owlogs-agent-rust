@@ -40,3 +40,18 @@ events.listen_at_dispatch(owlogs_client::laravel::log_event::<OrderPlaced>);
 - Laravel Rust cannot tell packages that a job was dispatched. Where the moment matters, log it: `tracing::info!("job.dispatched: ImportStock");`.
 - Do not log what the package already logs: `route.matched`, validation failures, job start, end and retries.
 - Log actions and decisions, not reads. Never log passwords, tokens or card data.
+
+## Timing a step
+
+Use `owlogs_client::measure` for how long a step takes, not a log line:
+
+```rust,ignore
+let pdf = measure::track("generate_pdf", serde_json::Value::Null, || render(&order));
+let stock = measure::track_async("call_api", serde_json::Value::Null, fetch()).await;
+measure::checkpoint("cache_hit", serde_json::json!({ "entry": "user:42" }));
+```
+
+- Also `start(label, meta)` / `stop(label, meta)`.
+- It works only inside a request, command, scheduled task or job span; elsewhere it does nothing, also in a `tokio::spawn` task without that span.
+- Requests, commands, tasks and jobs are already measured: add only the steps inside them.
+- Keep labels constant (`"call_api"`, the variable part in `meta`), and do not measure in a tight loop: the list is capped.

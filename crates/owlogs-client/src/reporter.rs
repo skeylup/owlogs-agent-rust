@@ -99,7 +99,21 @@ impl Default for Config {
 
 enum Command {
     Log(Box<LogRecord>),
+    /// A unit of work ended: see [`Worker::finish`].
+    #[cfg(feature = "tracing-layer")]
+    Finish(Box<Finished>),
     Flush(oneshot::Sender<usize>, Instant),
+}
+
+/// The end of an outermost unit of work.
+#[cfg(feature = "tracing-layer")]
+struct Finished {
+    /// The final measures and duration, under the unit's trace and span.
+    row: LogRecord,
+    /// The span ids of the units nested in it: their rows are its own too.
+    nested: Vec<String>,
+    /// `row` is sent when none of the unit's rows is left to complete.
+    alone: bool,
 }
 
 /// Counters, readable at any time.
@@ -200,6 +214,22 @@ impl Reporter {
         }
     }
 
+    /// Hands the final measures of a unit of work to the worker: see
+    /// [`Finished`].
+    #[cfg(feature = "tracing-layer")]
+    pub(crate) fn finish(&self, mut row: LogRecord, nested: Vec<String>, alone: bool) {
+        redact::redact(&mut row, &self.redact_keys);
+        let finished = Finished { row, nested, alone };
+        if self
+            .commands
+            .try_send(Command::Finish(Box::new(finished)))
+            .is_err()
+            && alone
+        {
+            self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Sends everything queued, waiting out pauses and network retries until
     /// `timeout`. Returns the rows still not delivered, or `None` when the
     /// worker did not answer in time.
@@ -250,15 +280,20 @@ impl Worker {
                 command = receiver.recv() => match command {
                     Some(Command::Log(record)) => {
                         self.push(*record);
-                        if self.buffer.len() >= self.batch_size {
-                            self.send_while(|worker| worker.buffer.len() >= worker.batch_size).await;
-                        }
+                        self.send_full_batches().await;
+                    }
+                    #[cfg(feature = "tracing-layer")]
+                    Some(Command::Finish(finished)) => {
+                        self.finish(*finished);
+                        self.send_full_batches().await;
                     }
                     Some(Command::Flush(done, deadline)) => {
                         let mut waiters = vec![done];
                         while let Ok(command) = receiver.try_recv() {
                             match command {
                                 Command::Log(record) => self.push(*record),
+                                #[cfg(feature = "tracing-layer")]
+                                Command::Finish(finished) => self.finish(*finished),
                                 Command::Flush(done, _) => waiters.push(done),
                             }
                         }
@@ -292,6 +327,45 @@ impl Worker {
             self.stats.dropped.fetch_add(1, Ordering::Relaxed);
         }
         self.buffer.push_back(record);
+    }
+
+    /// Completes the unit's last row still waiting with the final measures
+    /// and, if it has none, the duration; else sends the unit's own if it may.
+    /// Its rows are those of its trace logged under its span or a nested one:
+    /// other units may share the trace.
+    #[cfg(feature = "tracing-layer")]
+    fn finish(&mut self, finished: Finished) {
+        let Finished {
+            mut row,
+            nested,
+            alone,
+        } = finished;
+        // As the waiting rows were, so that their traces compare.
+        limits::fit_columns(&mut row);
+        // The server may have stored the batch put back: it goes again as it was.
+        let sent = self.unsent.as_ref().map_or(0, |(count, _)| *count);
+        let last = self.buffer.iter_mut().skip(sent).rev().find(|waiting| {
+            waiting.trace_id == row.trace_id
+                && waiting
+                    .span_id
+                    .as_ref()
+                    .is_some_and(|span| row.span_id.as_ref() == Some(span) || nested.contains(span))
+        });
+        match last {
+            Some(last) => {
+                last.measures = row.measures;
+                last.duration_ms = last.duration_ms.or(row.duration_ms);
+            }
+            None if alone => self.push(row),
+            None => {}
+        }
+    }
+
+    async fn send_full_batches(&mut self) {
+        if self.buffer.len() >= self.batch_size {
+            self.send_while(|worker| worker.buffer.len() >= worker.batch_size)
+                .await;
+        }
     }
 
     fn paused(&mut self) -> bool {

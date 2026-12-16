@@ -6,7 +6,7 @@
       "level_name": "INFO",
       "logged_at": "2026-12-13 10:00:00.000",
       "trace_id": "req1",
-      "span_id": "e63b20037d5f46a7",
+      "span_id": "545210eb5e30a950",
       "origin": "http",
       "channel": "contract",
       "caller_file": "crates/owlogs-client/tests/contract.rs",
@@ -27,7 +27,7 @@
       "level_name": "WARNING",
       "logged_at": "2026-12-13 10:00:00.000",
       "trace_id": "req1",
-      "span_id": "e63b20037d5f46a7",
+      "span_id": "545210eb5e30a950",
       "origin": "http",
       "channel": "contract",
       "caller_file": "crates/owlogs-client/tests/contract.rs",
@@ -45,7 +45,7 @@
       "level_name": "ERROR",
       "logged_at": "2026-12-13 10:00:00.000",
       "trace_id": "req1",
-      "span_id": "e63b20037d5f46a7",
+      "span_id": "545210eb5e30a950",
       "origin": "http",
       "channel": "laravel::errors",
       "stacktrace": "core\\io\\error\\Error: No such file or directory\nin src/http/handlers/reports.rs:42",
@@ -56,10 +56,18 @@
       "http_method": "GET",
       "app_name": "shop",
       "app_env": "production",
+      "duration_ms": 0,
       "context": {
         "type": "core::io::error::Error",
         "location": "src/http/handlers/reports.rs:42:31"
       },
+      "measures": [
+        {
+          "label": "request",
+          "duration_ms": 0.11,
+          "meta": {}
+        }
+      ],
       "runtime": "rust"
     },
     {

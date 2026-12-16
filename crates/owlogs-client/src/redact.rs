@@ -24,6 +24,7 @@ pub(crate) fn redact(record: &mut LogRecord, keys: &[String]) {
         &mut record.extra,
         &mut record.request_input,
         &mut record.job_props,
+        &mut record.measures,
     ]
     .into_iter()
     .flatten()
@@ -125,6 +126,7 @@ mod tests {
             extra: secret(),
             request_input: secret(),
             job_props: secret(),
+            measures: secret(),
             uri: Some("/no-query".to_owned()),
             ..LogRecord::default()
         };
@@ -135,6 +137,7 @@ mod tests {
         assert_eq!(record.extra, hidden);
         assert_eq!(record.request_input, hidden);
         assert_eq!(record.job_props, hidden);
+        assert_eq!(record.measures, hidden);
         assert_eq!(record.uri.as_deref(), Some("/no-query"));
 
         record.extra = secret();

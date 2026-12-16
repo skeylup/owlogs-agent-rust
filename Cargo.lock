@@ -2012,7 +2012,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "owlogs-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "laravel-rust-events",
@@ -2029,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "owlogs-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",

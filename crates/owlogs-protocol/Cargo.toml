@@ -1,6 +1,6 @@
 [package]
 name = "owlogs-protocol"
-version = "0.1.0"
+version = "0.2.0"
 description = "Wire format shared by the Owlogs ingest API and its clients."
 edition.workspace = true
 rust-version.workspace = true

@@ -15,7 +15,7 @@ Not on crates.io yet, so depend on the repository:
 
 ```toml
 [dependencies]
-owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.1.0" }
+owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.2.0" }
 tracing-subscriber = "0.3"
 ```
 
@@ -38,12 +38,50 @@ if let Some(reporter) = Reporter::from_env() {
 
 Call `reporter.flush(timeout)` before the process exits.
 
+### Measures
+
+Named durations inside a request, a command, a scheduled task or a job, as the PHP agent's `Measure`:
+
+```rust,ignore
+use owlogs_client::measure;
+use serde_json::{Value, json};
+
+let pdf = measure::track("generate_pdf", Value::Null, || render(&order));
+let stock = measure::track_async("call_api", json!({ "api": "stock" }), fetch()).await;
+
+measure::start("import", Value::Null);
+// …
+measure::stop("import", json!({ "rows": 120 }));
+
+measure::checkpoint("cache_hit", json!({ "entry": "user:42" }));
+```
+
+A unit of work is a `tracing` span named `request`, `command`, `scheduled_task` or `job` seen by `OwlogsLayer`. Laravel Rust opens them for you; in another application, open them yourself (`tracing::info_span!("job", job = "ImportStock")`, and `.instrument(span)` for a future).
+
+- **Outside a unit these functions do nothing** (the closures and futures still run). So does a task spawned without its caller's span, and a worker or a server command (`queue:work`, `serve`…).
+- Each row carries the measures recorded before it was logged, as `{label, duration_ms, meta}`, while that list is at most 4096 bytes of JSON; past that, only the unit's final row carries it.
+- Every unit gets one of its own when it ends: `request`, `command` (`meta.command`), `scheduled_task` (`meta.task`), `job` (`meta.job`).
+- A job run inside a request or a command records into it.
+- When the outermost unit ends, the last of its rows (its nested jobs' included) still waiting to be sent gets the final list, and the unit's `duration_ms` if it has none: no extra row. If they have all left and you recorded a measure, one `owlogs.measures` row (INFO) carries them.
+- A list is kept under 30 000 bytes of JSON (the server empties a longer one): later measures are left out.
+- A label is cut at 200 characters, a `meta` over 4096 bytes of JSON is replaced by `{"truncated": true}`, and a unit holds at most 100 `start`s not yet stopped: further ones are ignored.
+
+**Gaps with the PHP agent**
+
+- Nothing else is measured on its own: no database queries, outgoing HTTP calls or other automatic entries.
+- No `all()`, `totalMs()` or `clear()`.
+- `meta` is passed on every call (`Value::Null` for none), and is redacted like the other fields.
+- A unit ends when its span closes. Work spawned with that span (or a span under it) and still running keeps it open and counts in its duration; a span still open when the process exits gives no final list.
+- Rows leave when a batch is full or after the flush interval (2 s). For a unit whose rows have all left and with no measure of yours, the final list and `duration_ms` are not sent.
+- The final list is not added to a row logged with its own `span_id` or `trace_id` field. Of the jobs nested in a unit, only the rows of the latest 1000 can get it.
+- Without the `laravel` feature, the rows of a job run inside a request keep their own `trace_id`: the final list goes to a row of the request, or to an `owlogs.measures` row.
+
 ### Laravel Rust
 
 With the `laravel` feature, `owlogs_client::laravel::OwlogsMiddleware` logs what the layer cannot see:
 
 ```toml
-owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.1.0", features = ["laravel"] }
+owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.2.0", features = ["laravel"] }
 ```
 
 ```rust,ignore
@@ -111,6 +149,7 @@ Rows are posted as gzipped JSON to the URL you configure, with your key in the `
 - the message, level, target and timestamp of the event;
 - the fields of the event and of its `tracing` spans (HTTP request, job or command data, user id when present);
 - the source file, line and module of the call;
+- the measures of the unit of work, and its duration on its last row;
 - for errors, a stack trace;
 - `APP_NAME`, `APP_ENV`, `APP_URL` and the git SHA when set.
 

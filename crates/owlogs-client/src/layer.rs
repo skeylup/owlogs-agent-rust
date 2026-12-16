@@ -11,9 +11,12 @@
 //! HTTP, queue and console fields. With the `laravel` feature a request and
 //! the jobs it dispatches read as one trace. Errors carrying Laravel's `type` and `location` fields
 //! get a stack trace in the PHP agent's layout, so errors group by frame.
+//! Each of those four spans is a unit of work for [`measure`](crate::measure):
+//! it has a measure of its own, and ends when its span closes.
 
 use std::backtrace::Backtrace;
 use std::fmt::{self, Write};
+use std::sync::Arc;
 
 use owlogs_protocol::LogRecord;
 use serde_json::{Map, Value};
@@ -22,11 +25,11 @@ use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
-use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::registry::{ExtensionsMut, LookupSpan};
 
 use crate::correlation::{EXECUTIONS, Execution, is_long_running};
 use crate::reporter::Reporter;
-use crate::{stacktrace, time};
+use crate::{measure, stacktrace, time};
 
 /// Targets never shipped: the client itself and its HTTP stack (a send would
 /// log, which would send, …).
@@ -47,6 +50,10 @@ pub(crate) const JOB_TARGET: &str = "owlogs::job";
 const RETRIED_PREFIX: &str = "The job failed and will be retried: ";
 /// How a `JobTimedOut` error reads.
 const TIMED_OUT_TEXT: &str = "the job ran longer than its timeout";
+/// The row carrying measures whose unit has no row left to complete.
+const MEASURES_MESSAGE: &str = "owlogs.measures";
+/// Characters of a command's, a task's or a job's name kept in its measure.
+const MAX_META_NAME: usize = 200;
 /// A field holding a JSON object merged into the row's context, for rows
 /// whose context is not flat (`validation.failed`'s errors by field).
 pub const CONTEXT_FIELD: &str = "owlogs_context";
@@ -137,6 +144,32 @@ pub fn monolog_level(level: &Level) -> (i32, &'static str) {
     }
 }
 
+/// The `id` field of a request or a job span.
+pub(crate) fn own_id(extensions: &mut ExtensionsMut<'_>) -> Option<String> {
+    extensions
+        .get_mut::<SpanFields>()
+        .and_then(|fields| fields.0.get("id").and_then(text))
+}
+
+/// The meta of a unit's own measure, as the PHP agent sends it.
+fn unit_meta(name: &str, fields: &Map<String, Value>) -> Value {
+    let (key, sources): (&str, [&str; 2]) = match name {
+        "command" => ("command", ["command", "name"]),
+        "job" => ("job", ["job", "name"]),
+        "scheduled_task" => ("task", ["task", "name"]),
+        _ => return Value::Null,
+    };
+    let mut meta = Map::new();
+    if let Some(value) = sources
+        .iter()
+        .find_map(|source| fields.get(*source).and_then(text))
+    {
+        let value: String = value.chars().take(MAX_META_NAME).collect();
+        meta.insert(key.to_owned(), Value::from(value));
+    }
+    Value::Object(meta)
+}
+
 fn text(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
@@ -160,11 +193,76 @@ where
                 .iter()
                 .filter_map(|key| visitor.fields.get(*key).and_then(text))
                 .any(|command| is_long_running(&command));
+        let unit = EXECUTIONS.contains(&span.name()) && !worker;
+        let execution = unit.then(|| {
+            let enclosing = span.scope().skip(1).find_map(|parent| {
+                let extensions = parent.extensions();
+                extensions
+                    .get::<Execution>()
+                    .map(|execution| Arc::clone(&execution.measures))
+            });
+            Execution::new(enclosing)
+        });
         let mut extensions = span.extensions_mut();
         extensions.insert(SpanFields(visitor.fields));
-        if EXECUTIONS.contains(&span.name()) && !worker {
-            extensions.insert(Execution::new());
+        if let Some(execution) = execution {
+            extensions.insert(execution);
         }
+    }
+
+    /// The end of a unit of work: its own measure, then, for the outermost
+    /// one, the final list goes to the last of its rows.
+    fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(&id) else {
+            return;
+        };
+        let name = span.name();
+        let mut extensions = span.extensions_mut();
+        let Some(execution) = extensions.remove::<Execution>() else {
+            return;
+        };
+        let fields = extensions
+            .remove::<SpanFields>()
+            .map(|fields| fields.0)
+            .unwrap_or_default();
+        drop(extensions);
+
+        let duration = execution.started.elapsed();
+        let entry = measure::entry(name, duration, unit_meta(name, &fields));
+        let mut recorded = measure::lock(&execution.measures);
+        if !execution.outermost {
+            recorded.push(entry);
+            recorded.add_nested(execution.span);
+            return;
+        }
+        recorded.push_last(entry);
+        // Never linked: it has no row and no measure of the application's.
+        if execution.trace.is_none() {
+            return;
+        }
+        let nested: Vec<String> = recorded.nested().cloned().collect();
+        let (level, level_name) = monolog_level(&Level::INFO);
+        let mut row = LogRecord {
+            message: MEASURES_MESSAGE.to_owned(),
+            level,
+            level_name: level_name.to_owned(),
+            logged_at: time::now_utc(),
+            channel: Some("owlogs".to_owned()),
+            trace_id: execution.trace,
+            span_id: Some(execution.span),
+            parent_span_id: execution.parent,
+            duration_ms: i64::try_from(duration.as_millis()).ok(),
+            measures: recorded.all(),
+            ..LogRecord::default()
+        };
+        let alone = recorded.user;
+        drop(recorded);
+        let mut context = Map::new();
+        apply_span(&mut row, &mut context, name, &fields);
+        if !context.is_empty() {
+            row.context = Some(Value::Object(context));
+        }
+        self.reporter.finish(row, nested, alone);
     }
 
     /// A command or a task runs inside its own context from its first poll:
@@ -224,15 +322,14 @@ where
         if let Some(scope) = ctx.event_scope(event) {
             for span in scope.from_root() {
                 let mut extensions = span.extensions_mut();
-                let id = extensions
-                    .get_mut::<SpanFields>()
-                    .and_then(|fields| fields.0.get("id").and_then(text));
+                let id = own_id(&mut extensions);
                 // The innermost execution wins: a sync job inside a request.
                 if let Some(execution) = extensions.get_mut::<Execution>() {
                     execution.link(span.name(), id.as_deref());
                     record.trace_id = execution.trace.clone().or(record.trace_id.take());
                     record.span_id = Some(execution.span.clone());
                     record.parent_span_id = execution.parent.clone();
+                    record.measures = measure::lock(&execution.measures).snapshot();
                 }
                 if let Some(SpanFields(fields)) = extensions.get_mut::<SpanFields>() {
                     apply_span(&mut record, &mut context, span.name(), fields);

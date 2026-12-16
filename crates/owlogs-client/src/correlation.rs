@@ -6,6 +6,9 @@
 //! Laravel Rust's hidden context, which the queue hands to every job. Without
 //! it, each request and job is a trace of its own.
 
+use std::time::Instant;
+
+use crate::measure::Measures;
 use crate::new_batch_id;
 
 /// Laravel's spans that are an execution of their own.
@@ -28,6 +31,11 @@ pub(crate) struct Execution {
     pub span: String,
     pub trace: Option<String>,
     pub parent: Option<String>,
+    pub started: Instant,
+    /// No other unit is around this one: its end closes the measures.
+    pub outermost: bool,
+    /// The outermost unit's list, which nested units record into.
+    pub measures: Measures,
     /// Set once the dispatching context was read: it is not there when the
     /// span opens, only for the rows logged inside it.
     linked: bool,
@@ -49,8 +57,12 @@ pub(crate) fn trace_id(id: &str) -> String {
 }
 
 impl Execution {
-    pub(crate) fn new() -> Self {
+    /// `enclosing` is the list of the unit around this one, if any.
+    pub(crate) fn new(enclosing: Option<Measures>) -> Self {
         Self {
+            started: Instant::now(),
+            outermost: enclosing.is_none(),
+            measures: enclosing.unwrap_or_default(),
             span: span_id(),
             trace: None,
             parent: None,
@@ -60,7 +72,8 @@ impl Execution {
 
     /// Completes the identifiers from the context at hand. A `job` hangs
     /// under its dispatcher; a request, a command or a task starts the
-    /// workflow.
+    /// workflow. An outermost unit with no id of its own gets a random trace,
+    /// by which its last row is found again.
     pub(crate) fn link(&mut self, name: &str, own_id: Option<&str>) {
         if self.linked {
             return;
@@ -73,6 +86,8 @@ impl Execution {
         }
         #[cfg(not(feature = "laravel"))]
         let _ = name;
-        self.trace = own_trace;
+        self.trace = own_trace
+            .or_else(|| self.trace.take())
+            .or_else(|| self.outermost.then(|| trace_id(&new_batch_id())));
     }
 }
