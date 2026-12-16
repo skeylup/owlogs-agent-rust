@@ -3,8 +3,8 @@
 //! server's pauses (`Retry-After`, quota).
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use std::path::PathBuf;
@@ -128,37 +128,90 @@ pub struct Reporter {
     commands: mpsc::Sender<Command>,
     stats: Arc<Stats>,
     redact_keys: Arc<[String]>,
+    /// The task not started yet ([`Reporter::start_on_thread`]).
+    launch: Option<Launch>,
 }
+
+type Launch = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 impl Reporter {
     /// Starts the background task on the current Tokio runtime.
-    pub fn start(client: Client, mut config: Config) -> Self {
+    pub fn start(client: Client, config: Config) -> Self {
+        let (reporter, worker, receiver) = Self::prepare(client, config);
+        tokio::spawn(worker.run(receiver));
+        reporter
+    }
+
+    /// Like [`Self::start`], for a caller without a Tokio runtime yet (an application setting
+    /// up its logger before its runtime starts): the first row starts the task, on a thread of
+    /// its own. Nothing runs before it.
+    pub fn start_on_thread(endpoint: String, api_key: String, config: Config) -> Self {
+        let (commands, receiver, config, stats, redact_keys) = Self::channel(config);
+        let sent = Arc::clone(&stats);
+        let launch: Box<dyn FnOnce() + Send> = Box::new(move || {
+            let spawned = std::thread::Builder::new()
+                .name("owlogs-reporter".to_owned())
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build();
+                    // Without a runtime the receiver drops and every row is counted as dropped.
+                    if let Ok(runtime) = runtime {
+                        let client = Client::with_endpoint(endpoint, api_key);
+                        runtime.block_on(Worker::new(client, config, sent).run(receiver));
+                    }
+                });
+            // Same as above: a thread that cannot start drops the receiver.
+            drop(spawned);
+        });
+        Self {
+            commands,
+            stats,
+            redact_keys,
+            launch: Some(Arc::new(Mutex::new(Some(launch)))),
+        }
+    }
+
+    fn prepare(client: Client, config: Config) -> (Self, Worker, mpsc::Receiver<Command>) {
+        let (commands, receiver, config, stats, redact_keys) = Self::channel(config);
+        let worker = Worker::new(client, config, Arc::clone(&stats));
+        let reporter = Self {
+            commands,
+            stats,
+            redact_keys,
+            launch: None,
+        };
+        (reporter, worker, receiver)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn channel(
+        mut config: Config,
+    ) -> (
+        mpsc::Sender<Command>,
+        mpsc::Receiver<Command>,
+        Config,
+        Arc<Stats>,
+        Arc<[String]>,
+    ) {
         // Out of range settings must not panic the application.
         config.max_buffer = config.max_buffer.clamp(1, Semaphore::MAX_PERMITS);
         config.flush_interval = config
             .flush_interval
             .clamp(MIN_FLUSH_INTERVAL, MAX_FLUSH_INTERVAL);
         let (commands, receiver) = mpsc::channel(config.max_buffer);
-        let stats = Arc::new(Stats::default());
         let redact_keys: Arc<[String]> = config.redact_keys.clone().into();
-        let batch_size = config.batch_size.clamp(1, MAX_LOGS_PER_REQUEST);
-        let worker = Worker {
-            client,
-            batch_size,
-            next_size: batch_size,
-            spool: config.spool_dir.as_deref().map(Spool::new),
-            config,
-            buffer: VecDeque::new(),
-            paused_until: None,
-            attempts: 0,
-            stats: Arc::clone(&stats),
-            unsent: None,
+        (commands, receiver, config, Arc::default(), redact_keys)
+    }
+
+    /// Starts the thread of [`Self::start_on_thread`], once.
+    fn wake(&self) {
+        let Some(launch) = &self.launch else {
+            return;
         };
-        tokio::spawn(worker.run(receiver));
-        Self {
-            commands,
-            stats,
-            redact_keys,
+        let pending = launch.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(start) = pending {
+            start();
         }
     }
 
@@ -191,6 +244,7 @@ impl Reporter {
     /// Queues a row. When the queue is full the row is dropped and counted.
     pub fn report(&self, mut record: LogRecord) {
         redact::redact(&mut record, &self.redact_keys);
+        self.wake();
         if self
             .commands
             .try_send(Command::Log(Box::new(record)))
@@ -204,6 +258,7 @@ impl Reporter {
     /// (for producers that can slow down, such as a pipe).
     pub async fn report_async(&self, mut record: LogRecord) {
         redact::redact(&mut record, &self.redact_keys);
+        self.wake();
         if self
             .commands
             .send(Command::Log(Box::new(record)))
@@ -219,6 +274,7 @@ impl Reporter {
     #[cfg(feature = "tracing-layer")]
     pub(crate) fn finish(&self, mut row: LogRecord, nested: Vec<String>, alone: bool) {
         redact::redact(&mut row, &self.redact_keys);
+        self.wake();
         let finished = Finished { row, nested, alone };
         if self
             .commands
@@ -270,6 +326,22 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(client: Client, config: Config, stats: Arc<Stats>) -> Self {
+        let batch_size = config.batch_size.clamp(1, MAX_LOGS_PER_REQUEST);
+        Self {
+            client,
+            batch_size,
+            next_size: batch_size,
+            spool: config.spool_dir.as_deref().map(Spool::new),
+            config,
+            buffer: VecDeque::new(),
+            paused_until: None,
+            attempts: 0,
+            stats,
+            unsent: None,
+        }
+    }
+
     async fn run(mut self, mut receiver: mpsc::Receiver<Command>) {
         let mut ticker = tokio::time::interval(self.config.flush_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -531,5 +603,37 @@ impl Worker {
 
     fn pause(&mut self, delay: Duration) {
         self.paused_until = Instant::now().checked_add(delay.min(MAX_PAUSE));
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use owlogs_protocol::LogRecord;
+
+    use super::{Config, Reporter};
+
+    #[test]
+    fn a_reporter_without_a_runtime_starts_with_its_first_row() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let url = format!(
+            "http://{}/ingest",
+            listener.local_addr().expect("an address")
+        );
+        let config = Config {
+            flush_interval: Duration::from_millis(20),
+            ..Config::default()
+        };
+        let reporter = Reporter::start_on_thread(url, "owl_test".to_owned(), config);
+
+        reporter.report(LogRecord::default());
+
+        let (mut request, _) = listener.accept().expect("the row is sent");
+        let mut first = [0; 4];
+        request.read_exact(&mut first).expect("a request");
+        assert_eq!(&first, b"POST");
     }
 }

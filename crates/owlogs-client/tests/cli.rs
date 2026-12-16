@@ -26,7 +26,7 @@ async fn owlogs(args: &[&str], env: Vec<(&'static str, String)>, input: &[u8]) -
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
     let input = input.to_vec();
     tokio::task::spawn_blocking(move || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_owlogs"));
+        let mut command = Command::new(binary());
         for name in VARIABLES {
             command.env_remove(name);
         }
@@ -213,4 +213,24 @@ async fn rows_dropped_or_left_over_make_the_command_fail() {
     let (output, _) = against(vec![busy], &["send", "x"], b"").await;
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("1 row(s) still pending, 0 dropped"));
+}
+
+/// The binary under test. `env!("CARGO_BIN_EXE_…")` is baked at compile time and, with the
+/// build dir shared between worktrees, can point at another (removed) worktree: the variable
+/// Cargo sets when running the test wins, then the baked path, then this checkout's target dir.
+fn binary() -> std::path::PathBuf {
+    const NAME: &str = "owlogs";
+    let runtime = std::env::var_os("CARGO_BIN_EXE_owlogs").map(std::path::PathBuf::from);
+    let baked = Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_owlogs")));
+    let local = std::env::var_os("CARGO_MANIFEST_DIR").map(|dir| {
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(&dir).join("../../target"));
+        target.join("debug").join(NAME)
+    });
+    [runtime, baked, local]
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("binary {NAME} not found; run cargo build first"))
 }
