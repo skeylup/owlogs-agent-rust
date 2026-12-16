@@ -4,8 +4,29 @@
             "app_env": "testing",
             "app_name": "shop",
             "app_url": "http://localhost",
+            "channel": "laravel",
+            "count": 1,
+            "git_sha": "abc1234",
+            "http_method": "GET",
+            "ip": "192.0.2.1",
+            "level": 200,
+            "level_name": "INFO",
+            "logged_at": "2026-12-16 07:18:39.519",
+            "message": "route.matched: GET /orders/42",
+            "origin": "http",
+            "route_action": "/orders/{order}",
+            "route_name": "orders.show",
+            "runtime": "go",
+            "span_id": "a6795543e5ce1aad",
+            "trace_id": "395da38c78b31403aa1236bf26",
+            "uri": "GET /orders/42?page=2"
+        },
+        {
+            "app_env": "testing",
+            "app_name": "shop",
+            "app_url": "http://localhost",
             "caller_file": "laravel_test.go",
-            "caller_line": 50,
+            "caller_line": 56,
             "caller_method": "github.com/skeylup/owlogs-agent-go_test.routes.func1",
             "channel": "laravel",
             "context": {
@@ -27,25 +48,45 @@
             "ip": "192.0.2.1",
             "level": 200,
             "level_name": "INFO",
-            "logged_at": "2026-12-15 20:52:57.011",
+            "logged_at": "2026-12-16 07:18:39.519",
             "message": "showing the order",
             "origin": "http",
             "route_action": "/orders/{order}",
             "route_name": "orders.show",
             "runtime": "go",
-            "span_id": "237fac96dc316724",
-            "trace_id": "d0abb3a86c71d1229a834ec02c",
+            "span_id": "a6795543e5ce1aad",
+            "trace_id": "395da38c78b31403aa1236bf26",
             "uri": "GET /orders/42?page=2"
         },
         {
             "app_env": "testing",
             "app_name": "shop",
             "app_url": "http://localhost",
+            "channel": "laravel",
+            "count": 1,
+            "git_sha": "abc1234",
+            "http_method": "GET",
+            "ip": "192.0.2.1",
+            "level": 200,
+            "level_name": "INFO",
+            "logged_at": "2026-12-16 07:18:39.554",
+            "message": "route.matched: GET /boom",
+            "origin": "http",
+            "route_action": "/boom",
+            "runtime": "go",
+            "span_id": "0381604200d63166",
+            "trace_id": "52bf38378259d65f60cc5229a8",
+            "uri": "GET /boom"
+        },
+        {
+            "app_env": "testing",
+            "app_name": "shop",
+            "app_url": "http://localhost",
             "caller_file": "laravel_test.go",
-            "caller_line": 57,
+            "caller_line": 63,
             "channel": "laravel",
             "context": {
-                "location": "laravel_test.go:57",
+                "location": "laravel_test.go:63",
                 "method": "GET",
                 "path": "/boom",
                 "type": "*web.PanicError"
@@ -56,7 +97,7 @@
                     "file": "laravel_test.go",
                     "function": "github.com/skeylup/owlogs-agent-go_test.routes.func3",
                     "in_app": true,
-                    "line": 57
+                    "line": 63
                 },
                 {
                     "file": "go.laravel.com@v0.3.0/routing/table.go",
@@ -74,7 +115,7 @@
                     "file": "request.go",
                     "function": "github.com/skeylup/owlogs-agent-go.routeMiddleware.Handle",
                     "in_app": true,
-                    "line": 75
+                    "line": 85
                 },
                 {
                     "file": "go.laravel.com@v0.3.0/web/web.go",
@@ -160,14 +201,14 @@
             "ip": "192.0.2.1",
             "level": 400,
             "level_name": "ERROR",
-            "logged_at": "2026-12-15 20:52:57.047",
+            "logged_at": "2026-12-16 07:18:39.555",
             "message": "panic: kaboom",
             "origin": "http",
             "route_action": "/boom",
             "runtime": "go",
-            "span_id": "98af9e73f32df0d5",
-            "stacktrace": "*web.PanicError: panic: kaboom\nin laravel_test.go:57\n\n#0 laravel_test.go(57): github.com/skeylup/owlogs-agent-go_test.routes.func3\n#1 go.laravel.com@v0.3.0/routing/table.go(250): go.laravel.com/routing.(*Route).pipeline.func1\n#2 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#3 request.go(75): github.com/skeylup/owlogs-agent-go.routeMiddleware.Handle\n#4 go.laravel.com@v0.3.0/web/web.go(66): go.laravel.com/web.Handler.Through-range1.func1\n#5 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#6 go.laravel.com@v0.3.0/middleware/csrf.go(80): go.laravel.com/middleware.ValidateCSRFToken.Handle\n#7 go.laravel.com@v0.3.0/web/web.go(66): go.laravel.com/web.Handler.Through-range1.func1\n#8 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#9 go.laravel.com@v0.3.0/middleware/session.go(55): go.laravel.com/middleware.StartSession.Handle\n#10 go.laravel.com@v0.3.0/web/web.go(66): go.laravel.com/web.Handler.Through-range1.func1\n#11 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#12 go.laravel.com@v0.3.0/middleware/cookies.go(49): go.laravel.com/middleware.EncryptCookies.Handle\n#13 go.laravel.com@v0.3.0/web/web.go(66): go.laravel.com/web.Handler.Through-range1.func1\n#14 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#15 go.laravel.com@v0.3.0/web/web.go(121): go.laravel.com/web.runWithin\n#16 go.laravel.com@v0.3.0/web/web.go(154): created by go.laravel.com/web.Handler.Within.func1 in goroutine 7",
-            "trace_id": "23b64b63a3af90b0cd6eecea49",
+            "span_id": "0381604200d63166",
+            "stacktrace": "*web.PanicError: panic: kaboom\nin laravel_test.go:63\n\n#0 laravel_test.go(63): github.com/skeylup/owlogs-agent-go_test.routes.func3\n#1 go.laravel.com@v0.3.0/routing/table.go(250): go.laravel.com/routing.(*Route).pipeline.func1\n#2 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#3 request.go(85): github.com/skeylup/owlogs-agent-go.routeMiddleware.Handle\n#4 go.laravel.com@v0.3.0/web/web.go(66): go.laravel.com/web.Handler.Through-range1.func1\n#5 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#6 go.laravel.com@v0.3.0/middleware/csrf.go(80): go.laravel.com/middleware.ValidateCSRFToken.Handle\n#7 go.laravel.com@v0.3.0/web/web.go(66): go.laravel.com/web.Handler.Through-range1.func1\n#8 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#9 go.laravel.com@v0.3.0/middleware/session.go(55): go.laravel.com/middleware.StartSession.Handle\n#10 go.laravel.com@v0.3.0/web/web.go(66): go.laravel.com/web.Handler.Through-range1.func1\n#11 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#12 go.laravel.com@v0.3.0/middleware/cookies.go(49): go.laravel.com/middleware.EncryptCookies.Handle\n#13 go.laravel.com@v0.3.0/web/web.go(66): go.laravel.com/web.Handler.Through-range1.func1\n#14 go.laravel.com@v0.3.0/web/web.go(83): go.laravel.com/web.Handler.Respond\n#15 go.laravel.com@v0.3.0/web/web.go(121): go.laravel.com/web.runWithin\n#16 go.laravel.com@v0.3.0/web/web.go(154): created by go.laravel.com/web.Handler.Within.func1 in goroutine 7",
+            "trace_id": "52bf38378259d65f60cc5229a8",
             "uri": "GET /boom"
         },
         {
@@ -182,13 +223,13 @@
             "ip": "192.0.2.1",
             "level": 400,
             "level_name": "ERROR",
-            "logged_at": "2026-12-15 20:52:57.048",
+            "logged_at": "2026-12-16 07:18:39.556",
             "message": "http.response: 500 GET /boom",
             "origin": "http",
             "route_action": "/boom",
             "runtime": "go",
-            "span_id": "98af9e73f32df0d5",
-            "trace_id": "23b64b63a3af90b0cd6eecea49",
+            "span_id": "0381604200d63166",
+            "trace_id": "52bf38378259d65f60cc5229a8",
             "uri": "GET /boom"
         },
         {
@@ -206,11 +247,11 @@
             "git_sha": "abc1234",
             "level": 300,
             "level_name": "WARNING",
-            "logged_at": "2026-12-15 20:52:57.069",
+            "logged_at": "2026-12-16 07:18:39.588",
             "message": "Café résumé 日本語",
             "origin": "cli",
             "runtime": "go",
-            "trace_id": "0d4bdb8650275106"
+            "trace_id": "d017fc81ab66ef8a"
         }
     ]
 }

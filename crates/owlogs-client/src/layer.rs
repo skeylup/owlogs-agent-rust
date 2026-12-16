@@ -7,13 +7,13 @@
 //! })
 //! ```
 //!
-//! Laravel's `request`, `job` and `command` spans fill the HTTP, queue and
-//! console fields; the request id becomes the trace id so a request's logs
-//! read as one trace. Errors carrying Laravel's `type` and `location` fields
+//! Laravel's `request`, `job`, `command` and `scheduled_task` spans fill the
+//! HTTP, queue and console fields. With the `laravel` feature a request and
+//! the jobs it dispatches read as one trace. Errors carrying Laravel's `type` and `location` fields
 //! get a stack trace in the PHP agent's layout, so errors group by frame.
 
 use std::backtrace::Backtrace;
-use std::fmt;
+use std::fmt::{self, Write};
 
 use owlogs_protocol::LogRecord;
 use serde_json::{Map, Value};
@@ -24,6 +24,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
+use crate::correlation::{EXECUTIONS, Execution, is_long_running};
 use crate::reporter::Reporter;
 use crate::{stacktrace, time};
 
@@ -38,6 +39,17 @@ const IGNORED_TARGETS: [&str; 7] = [
     "rustls",
     "tower",
 ];
+
+/// Laravel Rust's queue target, and the warning of an attempt that will be retried.
+const QUEUE_TARGET: &str = "laravel::queue";
+/// The rows of `laravel::TraceJob`, completed here with the job's name.
+pub(crate) const JOB_TARGET: &str = "owlogs::job";
+const RETRIED_PREFIX: &str = "The job failed and will be retried: ";
+/// How a `JobTimedOut` error reads.
+const TIMED_OUT_TEXT: &str = "the job ran longer than its timeout";
+/// A field holding a JSON object merged into the row's context, for rows
+/// whose context is not flat (`validation.failed`'s errors by field).
+pub const CONTEXT_FIELD: &str = "owlogs_context";
 
 pub struct OwlogsLayer {
     reporter: Reporter,
@@ -67,6 +79,15 @@ struct SpanFields(Map<String, Value>);
 struct JsonVisitor {
     message: Option<String>,
     fields: Map<String, Value>,
+}
+
+/// `to_string` panics when `Display` reports an error; a log must not.
+fn formatted(value: fmt::Arguments<'_>) -> Value {
+    let mut text = String::new();
+    match text.write_fmt(value) {
+        Ok(()) => Value::from(text),
+        Err(_) => Value::from("<unprintable>"),
+    }
 }
 
 impl JsonVisitor {
@@ -99,10 +120,10 @@ impl Visit for JsonVisitor {
         self.put(field, Value::from(value));
     }
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
-        self.put(field, Value::from(value.to_string()));
+        self.put(field, formatted(format_args!("{value}")));
     }
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.put(field, Value::from(format!("{value:?}")));
+        self.put(field, formatted(format_args!("{value:?}")));
     }
 }
 
@@ -134,7 +155,31 @@ where
         };
         let mut visitor = JsonVisitor::default();
         attrs.record(&mut visitor);
-        span.extensions_mut().insert(SpanFields(visitor.fields));
+        let worker = span.name() == "command"
+            && ["command", "name"]
+                .iter()
+                .filter_map(|key| visitor.fields.get(*key).and_then(text))
+                .any(|command| is_long_running(&command));
+        let mut extensions = span.extensions_mut();
+        extensions.insert(SpanFields(visitor.fields));
+        if EXECUTIONS.contains(&span.name()) && !worker {
+            extensions.insert(Execution::new());
+        }
+    }
+
+    /// A command or a task runs inside its own context from its first poll:
+    /// its jobs join it even when it logs nothing before dispatching them.
+    /// (A request is named by the middleware; a job's span opens in its
+    /// dispatcher's context.)
+    fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else {
+            return;
+        };
+        if matches!(span.name(), "command" | "scheduled_task")
+            && let Some(execution) = span.extensions_mut().get_mut::<Execution>()
+        {
+            execution.link(span.name(), None);
+        }
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
@@ -178,15 +223,29 @@ where
         let mut context = Map::new();
         if let Some(scope) = ctx.event_scope(event) {
             for span in scope.from_root() {
-                let extensions = span.extensions();
-                let Some(SpanFields(fields)) = extensions.get::<SpanFields>() else {
-                    continue;
-                };
-                apply_span(&mut record, &mut context, span.name(), fields);
+                let mut extensions = span.extensions_mut();
+                let id = extensions
+                    .get_mut::<SpanFields>()
+                    .and_then(|fields| fields.0.get("id").and_then(text));
+                // The innermost execution wins: a sync job inside a request.
+                if let Some(execution) = extensions.get_mut::<Execution>() {
+                    execution.link(span.name(), id.as_deref());
+                    record.trace_id = execution.trace.clone().or(record.trace_id.take());
+                    record.span_id = Some(execution.span.clone());
+                    record.parent_span_id = execution.parent.clone();
+                }
+                if let Some(SpanFields(fields)) = extensions.get_mut::<SpanFields>() {
+                    apply_span(&mut record, &mut context, span.name(), fields);
+                }
             }
         }
 
         let mut fields = visitor.fields;
+        if let Some(Value::String(json)) = fields.remove(CONTEXT_FIELD)
+            && let Ok(Value::Object(structured)) = serde_json::from_str::<Value>(&json)
+        {
+            fields.extend(structured);
+        }
         if let Some(trace_id) = fields.remove("trace_id").as_ref().and_then(text) {
             record.trace_id = Some(trace_id);
         }
@@ -220,12 +279,74 @@ where
         }
 
         context.extend(fields);
+        if target == JOB_TARGET {
+            // Reading the row's span above named the attempt, which is all
+            // that is wanted with the job rows off.
+            if context.remove("silent") == Some(Value::Bool(true)) {
+                return;
+            }
+            let job = record.job_class.clone().unwrap_or_default();
+            record.message = format!("{}: {job}", record.message);
+            if let Some(error) = context.get("error").and_then(text) {
+                record.message = format!("{} — {error}", record.message);
+            }
+        }
+        let timed_out = job_signals(target, &mut record, &mut context);
         if !context.is_empty() {
             record.context = Some(Value::Object(context));
         }
 
+        if let Some(timed_out) = timed_out {
+            self.reporter.report(timed_out(&record));
+        }
         self.reporter.report(record);
     }
+}
+
+type Derived = Box<dyn FnOnce(&LogRecord) -> LogRecord>;
+
+/// Laravel Rust only warns when an attempt fails and will be retried: that
+/// warning becomes `job.released_after_exception: <job>`, as in the PHP agent.
+/// A timeout, retried or final, also gives `job.timed_out: <job>`.
+fn job_signals(
+    target: &str,
+    record: &mut LogRecord,
+    context: &mut Map<String, Value>,
+) -> Option<Derived> {
+    if record.origin.as_deref() != Some("queue") && target != QUEUE_TARGET {
+        return None;
+    }
+    let job = context
+        .get("job")
+        .and_then(text)
+        .or_else(|| record.job_class.clone())
+        .unwrap_or_default();
+    if target == QUEUE_TARGET
+        && let Some(error) = record.message.strip_prefix(RETRIED_PREFIX)
+    {
+        context.insert("error".to_owned(), Value::from(error));
+        record.message = format!("job.released_after_exception: {job}");
+    }
+    if !record.message.contains(TIMED_OUT_TEXT)
+        && !context
+            .get("error")
+            .and_then(text)
+            .is_some_and(|error| error.contains(TIMED_OUT_TEXT))
+    {
+        return None;
+    }
+
+    Some(Box::new(move |record: &LogRecord| {
+        let (level, level_name) = monolog_level(&Level::ERROR);
+        LogRecord {
+            message: format!("job.timed_out: {job}"),
+            level,
+            level_name: level_name.to_owned(),
+            stacktrace: None,
+            frames: None,
+            ..record.clone()
+        }
+    }))
 }
 
 /// Maps Laravel Rust's spans to the row's dedicated columns.
@@ -239,21 +360,21 @@ fn apply_span(
     match name {
         "request" => {
             record.origin = Some("http".to_owned());
-            record.trace_id = get("id").or(record.trace_id.take());
             record.http_method = get("method");
             record.uri = get("path");
             record.route_name = get("route");
         }
         "job" => {
             record.origin = Some("queue".to_owned());
-            record.trace_id = get("id").or(record.trace_id.take());
-            record.job_class = get("name");
+            // Laravel Rust names the field `job`.
+            record.job_class = get("job").or_else(|| get("name"));
             record.queue_name = get("queue");
             record.connection_name = get("connection");
             record.job_attempt = fields.get("attempt").and_then(Value::as_i64);
         }
         "command" | "scheduled_task" => {
-            record.origin = Some("cli".to_owned());
+            let origin = if name == "command" { "cli" } else { "schedule" };
+            record.origin = Some(origin.to_owned());
             for (key, value) in fields {
                 context.insert(format!("{name}.{key}"), value.clone());
             }

@@ -7,6 +7,10 @@
 //! which is how a Laravel Rust app plugs in.
 
 #[cfg(feature = "tracing-layer")]
+mod correlation;
+#[cfg(feature = "laravel")]
+pub mod laravel;
+#[cfg(feature = "tracing-layer")]
 pub mod layer;
 pub mod redact;
 pub mod reporter;
@@ -16,14 +20,16 @@ pub mod time;
 
 pub use reporter::{Config, Defaults, Reporter};
 
+use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use owlogs_protocol::{
-    API_KEY_HEADER, INGEST_PATH, IngestAccepted, IngestBatch, IngestError, LogRecord,
-    MAX_LOGS_PER_REQUEST, error_code,
+    API_KEY_HEADER, BATCH_ID_HEADER, INGEST_PATH, IngestAccepted, IngestBatch, IngestError,
+    LogRecord, MAX_LOGS_PER_REQUEST, error_code,
 };
 
 const QUOTA_PAUSE: Duration = Duration::from_secs(300);
@@ -88,6 +94,16 @@ impl Client {
 
     /// Sends up to [`MAX_LOGS_PER_REQUEST`] rows; extra rows must go in another call.
     pub async fn send(&self, logs: Vec<LogRecord>) -> Result<IngestAccepted, SendError> {
+        self.send_named(logs, &new_batch_id()).await
+    }
+
+    /// Sends a batch under `batch_id`. Send a batch again under the same id
+    /// (after a timeout, a network error): the server stores it once.
+    pub async fn send_named(
+        &self,
+        logs: Vec<LogRecord>,
+        batch_id: &str,
+    ) -> Result<IngestAccepted, SendError> {
         debug_assert!(logs.len() <= MAX_LOGS_PER_REQUEST);
         let body =
             gzip(&serde_json::to_vec(&IngestBatch { logs }).map_err(std::io::Error::other)?)?;
@@ -96,6 +112,7 @@ impl Client {
             .http
             .post(&self.endpoint)
             .header(API_KEY_HEADER, &self.api_key)
+            .header(BATCH_ID_HEADER, batch_id)
             .header("content-type", "application/json")
             .header("content-encoding", "gzip")
             .body(body)
@@ -124,6 +141,17 @@ impl Client {
             pause,
         })
     }
+}
+
+/// A fresh batch id: 32 hex digits, random (the same rows twice are two batches).
+pub fn new_batch_id() -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    // RandomState is seeded randomly per process and per instance.
+    let high = RandomState::new().hash_one(sequence);
+    let low = RandomState::new().hash_one((sequence, std::process::id()));
+
+    format!("{high:016x}{low:016x}")
 }
 
 /// Only quota and subscription errors justify a long pause; a plain 429 is a
@@ -197,6 +225,16 @@ mod tests {
     #[test]
     fn an_invalid_batch_is_dropped_without_pausing() {
         assert_eq!(pause_for(422, error_code::INVALID_BATCH, None), Pause::None);
+    }
+
+    #[test]
+    fn batch_ids_are_hex_and_never_repeat() {
+        let ids: std::collections::HashSet<String> = (0..1000).map(|_| new_batch_id()).collect();
+        assert_eq!(ids.len(), 1000);
+        assert!(
+            ids.iter()
+                .all(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        );
     }
 
     #[test]

@@ -130,7 +130,10 @@ fn main() -> ExitCode {
             "pipe" => {
                 let (lines, mut receiver) = tokio::sync::mpsc::channel::<String>(1024);
                 std::thread::spawn(move || {
-                    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    // Bytes, not `lines()`: one line that is not UTF-8 must not end the pipe.
+                    for line in std::io::stdin().lock().split(b'\n').map_while(Result::ok) {
+                        let line = String::from_utf8_lossy(&line);
+                        let line = line.strip_suffix('\r').unwrap_or(&line).to_owned();
                         if !line.trim().is_empty() && lines.blocking_send(line).is_err() {
                             break;
                         }

@@ -227,4 +227,75 @@ mod tests {
 
         assert_eq!((error.index, error.field.as_str()), (3, "logged_at"));
     }
+
+    #[test]
+    fn a_row_without_a_level_name_or_a_date_is_refused() {
+        for (field, bad) in [
+            (
+                "level_name",
+                LogRecord {
+                    level_name: " ".into(),
+                    ..row()
+                },
+            ),
+            (
+                "logged_at",
+                LogRecord {
+                    logged_at: String::new(),
+                    ..row()
+                },
+            ),
+        ] {
+            let error = validate_row(1, &bad).unwrap_err();
+            assert_eq!(
+                (error.field.as_str(), error.reason.as_str()),
+                (field, "required")
+            );
+        }
+    }
+
+    #[test]
+    fn every_month_has_its_length() {
+        for (date, valid) in [
+            ("2026-01-31", true),
+            ("2026-04-30", true),
+            ("2026-04-31", false),
+            ("2000-02-29", true),
+            ("2026-02-00", false),
+            ("2027-12-31", true),
+        ] {
+            assert_eq!(is_timestamp(date, 2026), valid, "{date}");
+        }
+    }
+
+    #[test]
+    fn each_part_of_a_timestamp_is_checked() {
+        for invalid in [
+            "202x-12-13",
+            "2026/12/13",
+            "2026-12-13_10:00",
+            "2026-12-13 10",
+            "2026-12-13 10-00",
+            "2026-12-13 xx:00",
+            "2026-12-13 10:60",
+            "2026-12-13 10:00:6",
+            "2026-12-13 10:00:60",
+            "2026-12-13 10:00:00X",
+            "2026-12-13 10:00:00+",
+            "2026-12-13 10:00:00+1",
+            "2026-12-13 10:00:00+15",
+            "2026-12-13 10:00:00+10:60",
+            "2026-12-13 10:00:00+10-00",
+            "2026-12-13 10:00:00+100000",
+        ] {
+            assert!(!is_timestamp(invalid, 2026), "{invalid}");
+        }
+        for valid in [
+            "2026-12-13T10:00Z",
+            "2026-12-13 10:00:00+14",
+            "2026-12-13 10:00:00+0530",
+        ] {
+            assert!(is_timestamp(valid, 2026), "{valid}");
+        }
+    }
 }

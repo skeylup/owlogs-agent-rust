@@ -1,5 +1,5 @@
 //! The batch this client really sends, checked against the shared contract in
-//! `crates/owlogs-protocol/contract` (see `agents/README.md`).
+//! `crates/owlogs-protocol/contract` (see `agents/TESTING.md`).
 //!
 //! `OWLOGS_CONTRACT_WRITE=1 cargo test -p owlogs-client --test contract` rewrites
 //! `generated/rust-client.json`; otherwise the shape of the batch must match it.

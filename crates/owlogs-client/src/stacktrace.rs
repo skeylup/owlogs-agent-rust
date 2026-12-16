@@ -219,4 +219,67 @@ in ./src/http/handlers/reports.rs:42
             "alloc\\boxed\\Box"
         );
     }
+
+    #[test]
+    fn a_type_without_a_name_is_an_error() {
+        assert_eq!(class_name(""), "Error");
+        assert_eq!(class_name("<T as Trait>::Error"), "Error");
+    }
+
+    #[test]
+    fn a_path_holding_a_colon_keeps_it() {
+        assert_eq!(split_location("C:/a.rs:12"), Some(("C:/a.rs", 12)));
+        assert_eq!(split_location("src/a.rs:x"), None);
+        assert_eq!(split_location("a:b:c"), None);
+    }
+
+    #[test]
+    fn dependencies_are_not_application_files() {
+        for file in [
+            "/rustc/abc/library/std/src/rt.rs",
+            "/home/me/.cargo/git/checkouts/x/src/lib.rs",
+            "/toolchain/library/core/src/ops.rs",
+            "/toolchain/library/alloc/src/boxed.rs",
+            "/toolchain/library/std/src/rt.rs",
+        ] {
+            assert!(!is_app_file(file), "{file}");
+        }
+        assert!(is_app_file("./src/main.rs"));
+    }
+
+    #[test]
+    fn a_disabled_backtrace_has_no_frames() {
+        assert!(backtrace_frames(&Backtrace::disabled()).is_empty());
+    }
+
+    #[test]
+    fn odd_lines_are_ignored_and_the_frames_are_bounded() {
+        let mut text = "disabled backtrace\n  at src/orphan.rs:1:1\n  x: not_a_frame\n".to_owned();
+        for index in 0..80 {
+            let _ = writeln!(text, "  {index}: app::f\n             at nowhere");
+        }
+        let frames = parse_backtrace(&text);
+        assert_eq!(frames.len(), MAX_FRAMES);
+        assert!(frames.iter().all(|frame| frame.file.is_none()));
+    }
+
+    #[test]
+    fn a_frame_without_a_name_or_a_line_is_still_listed() {
+        let frames = [
+            Frame {
+                file: Some("src/a.rs".to_owned()),
+                line: Some(3),
+                in_app: true,
+                ..Frame::default()
+            },
+            Frame {
+                in_app: true,
+                ..Frame::default()
+            },
+        ];
+        assert_eq!(
+            format("Oops", "", None, &frames),
+            "Oops: \nin src/a.rs:3\n#0 src/a.rs(3): {closure}\n#1 [internal function]: {closure}"
+        );
+    }
 }

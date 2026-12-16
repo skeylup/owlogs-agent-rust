@@ -10,7 +10,7 @@ use std::time::Duration;
 use std::path::PathBuf;
 
 use owlogs_protocol::{LogRecord, MAX_LOGS_PER_REQUEST, limits};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::spool::Spool;
@@ -21,6 +21,11 @@ const PAYLOAD_TOO_LARGE: u16 = 413;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// Upper bound of any pause, whatever `Retry-After` says.
 const MAX_PAUSE: Duration = Duration::from_secs(3600);
+/// Bounds of the flush interval: Tokio panics on zero and on overflow.
+const MIN_FLUSH_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_FLUSH_INTERVAL: Duration = Duration::from_secs(86_400);
+/// Longest wait of one flush, so that its deadline cannot overflow.
+const MAX_FLUSH: Duration = Duration::from_secs(365 * 86_400);
 
 /// Values stamped on every row that does not set them itself.
 #[derive(Debug, Clone, Default)]
@@ -113,8 +118,13 @@ pub struct Reporter {
 
 impl Reporter {
     /// Starts the background task on the current Tokio runtime.
-    pub fn start(client: Client, config: Config) -> Self {
-        let (commands, receiver) = mpsc::channel(config.max_buffer.max(1));
+    pub fn start(client: Client, mut config: Config) -> Self {
+        // Out of range settings must not panic the application.
+        config.max_buffer = config.max_buffer.clamp(1, Semaphore::MAX_PERMITS);
+        config.flush_interval = config
+            .flush_interval
+            .clamp(MIN_FLUSH_INTERVAL, MAX_FLUSH_INTERVAL);
+        let (commands, receiver) = mpsc::channel(config.max_buffer);
         let stats = Arc::new(Stats::default());
         let redact_keys: Arc<[String]> = config.redact_keys.clone().into();
         let batch_size = config.batch_size.clamp(1, MAX_LOGS_PER_REQUEST);
@@ -128,6 +138,7 @@ impl Reporter {
             paused_until: None,
             attempts: 0,
             stats: Arc::clone(&stats),
+            unsent: None,
         };
         tokio::spawn(worker.run(receiver));
         Self {
@@ -193,7 +204,7 @@ impl Reporter {
     /// `timeout`. Returns the rows still not delivered, or `None` when the
     /// worker did not answer in time.
     pub async fn flush(&self, timeout: Duration) -> Option<usize> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + timeout.min(MAX_FLUSH);
         let (done, wait) = oneshot::channel();
         tokio::time::timeout(timeout, async {
             self.commands
@@ -223,6 +234,9 @@ struct Worker {
     paused_until: Option<Instant>,
     attempts: u32,
     stats: Arc<Stats>,
+    /// Rows and id of the batch put back at the head of the buffer: it is sent
+    /// again as it was, under the same id, since the server may have stored it.
+    unsent: Option<(usize, String)>,
 }
 
 impl Worker {
@@ -272,6 +286,8 @@ impl Worker {
         self.config.defaults.apply(&mut record);
         limits::fit_columns(&mut record);
         if self.buffer.len() >= self.config.max_buffer {
+            // The batch put back loses a row: it is a new batch now.
+            self.unsent = None;
             self.buffer.pop_front();
             self.stats.dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -314,10 +330,13 @@ impl Worker {
 
     /// Sends one batch; `false` when sending must stop for now.
     async fn send_one(&mut self) -> bool {
-        let count = self.buffer.len().min(self.next_size);
+        let (count, id) = match self.unsent.take() {
+            Some((count, id)) => (count.min(self.buffer.len()), id),
+            None => (self.buffer.len().min(self.next_size), crate::new_batch_id()),
+        };
         let batch: Vec<LogRecord> = self.buffer.drain(..count).collect();
 
-        match self.client.send(batch.clone()).await {
+        match self.client.send_named(batch.clone(), &id).await {
             Ok(accepted) => {
                 self.attempts = 0;
                 self.next_size = self.batch_size;
@@ -353,6 +372,7 @@ impl Worker {
                         self.pause(delay);
                     }
                     Pause::RetryAfter(delay) => {
+                        self.unsent = Some((batch.len(), id));
                         self.requeue(batch);
                         self.pause(delay);
                     }
@@ -367,6 +387,7 @@ impl Worker {
                     return true;
                 }
                 tracing::debug!(target: "owlogs_client", %error, attempt = self.attempts, "owlogs send failed");
+                self.unsent = Some((batch.len(), id));
                 self.requeue(batch);
                 let backoff = Duration::from_secs(1u64 << self.attempts.min(6)).min(MAX_BACKOFF);
                 self.pause(backoff);
@@ -380,6 +401,7 @@ impl Worker {
             self.buffer.push_front(record);
         }
         while self.buffer.len() > self.config.max_buffer {
+            self.unsent = None;
             self.buffer.pop_front();
             self.stats.dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -400,7 +422,11 @@ impl Worker {
         let count = batch.len();
         match &self.spool {
             Some(spool) => match spool.append(&batch) {
-                Ok(()) => {
+                Ok(left_out) => {
+                    if left_out > 0 {
+                        self.drop_batch(left_out, status, &format!("{error}; spool full"));
+                    }
+                    let count = count - left_out;
                     tracing::debug!(target: "owlogs_client", count, error, "owlogs kept a batch in the spool");
                 }
                 Err(spool_error) => {

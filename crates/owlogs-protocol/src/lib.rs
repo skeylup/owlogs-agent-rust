@@ -14,6 +14,11 @@ pub use validation::{RowError, validate_row};
 
 pub const INGEST_PATH: &str = "/api/owlogs/ingest";
 pub const API_KEY_HEADER: &str = "X-Api-Key";
+/// Names a batch so that a batch sent again (after a timeout, a cancelled
+/// send) is stored once. Agents send a hash of the batch's rows.
+pub const BATCH_ID_HEADER: &str = "X-Owlogs-Batch-Id";
+/// Longest batch id the server accepts; a longer or odd one is ignored.
+pub const MAX_BATCH_ID_LEN: usize = 128;
 pub const MAX_LOGS_PER_REQUEST: usize = 500;
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -146,6 +151,9 @@ pub struct IngestAccepted {
     /// Rows dropped because they were invalid (the rest of the batch is kept).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<RowError>,
+    /// The server had already stored this batch (same batch id): nothing new was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub duplicate: bool,
 }
 
 /// Body of every error answer (`401`, `403`, `413`, `422`, `429`, `503`).

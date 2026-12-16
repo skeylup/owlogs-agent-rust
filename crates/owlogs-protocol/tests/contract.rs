@@ -2,7 +2,7 @@
 //! by the server's end-to-end test. This checks them against the Rust protocol.
 //!
 //! `contract/generated/*.json` hold the batches each agent really produces; they
-//! are rewritten by the agents' own tests (see `agents/README.md`), never by hand.
+//! are rewritten by the agents' own tests (see `agents/TESTING.md`), never by hand.
 
 use owlogs_protocol::limits::{self, fit_columns, text_columns};
 use owlogs_protocol::{IngestBatch, LogRecord, MAX_LOGS_PER_REQUEST, validate_row};

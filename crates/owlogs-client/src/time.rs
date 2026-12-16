@@ -41,7 +41,13 @@ pub fn parse_http_date(value: &str) -> Option<i64> {
         .split(':')
         .map(|part| part.parse::<i64>().ok());
     let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
-    if parts.next()? != "GMT" || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60
+    // The header comes from the network: unbounded numbers would overflow below.
+    if parts.next()? != "GMT"
+        || !(1..=9999).contains(&year)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
     {
         return None;
     }
@@ -112,5 +118,28 @@ mod tests {
             format_unix_millis(951_782_400_000),
             "2000-02-29 00:00:00.000"
         );
+    }
+
+    #[test]
+    fn an_http_date_out_of_range_is_refused() {
+        for date in [
+            "",
+            "Mon,",
+            "Mon, 1 Jan",
+            "Mon, x Jan 2026 00:00:00 GMT",
+            "Mon, 0 Jan 2026 00:00:00 GMT",
+            "Mon, 32 Jan 2026 00:00:00 GMT",
+            "Mon, 1 Jan 2026 24:00:00 GMT",
+            "Mon, 1 Jan 2026 00:60:00 GMT",
+            "Mon, 1 Jan 2026 00:00:61 GMT",
+            "Mon, 1 Jan 2026 00:00 GMT",
+            "Mon, 1 Jan 2026 00:00:00",
+            "Mon, 1 Jan 2026 -9223372036854775808:00:00 GMT",
+            "Mon, 1 Jan 2026 00:-9223372036854775808:00 GMT",
+            "Mon, 1 Jan 9223372036854775807 00:00:00 GMT",
+            "Mon, 1 Jan -9223372036854775808 00:00:00 GMT",
+        ] {
+            assert_eq!(parse_http_date(date), None, "{date}");
+        }
     }
 }

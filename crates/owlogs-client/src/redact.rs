@@ -117,4 +117,28 @@ mod tests {
             Some("GET /a?page=2&access_token=********&flag")
         );
     }
+
+    #[test]
+    fn every_free_form_field_is_covered_and_the_keys_are_configurable() {
+        let secret = || Some(json!({ "pin": "1234", "password": "kept" }));
+        let mut record = LogRecord {
+            extra: secret(),
+            request_input: secret(),
+            job_props: secret(),
+            uri: Some("/no-query".to_owned()),
+            ..LogRecord::default()
+        };
+
+        redact(&mut record, &["PIN".to_owned()]);
+
+        let hidden = Some(json!({ "pin": MASK, "password": "kept" }));
+        assert_eq!(record.extra, hidden);
+        assert_eq!(record.request_input, hidden);
+        assert_eq!(record.job_props, hidden);
+        assert_eq!(record.uri.as_deref(), Some("/no-query"));
+
+        record.extra = secret();
+        redact(&mut record, &[]);
+        assert_eq!(record.extra, secret());
+    }
 }

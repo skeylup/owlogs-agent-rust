@@ -17,6 +17,8 @@ pub type Reply = (u16, &'static str, &'static str);
 pub struct FakeOwlogs {
     pub batches: Arc<Mutex<Vec<Vec<Value>>>>,
     pub replies: Arc<Mutex<VecDeque<Reply>>>,
+    /// The `x-owlogs-batch-id` of every request, accepted or not.
+    pub batch_ids: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeOwlogs {
@@ -75,6 +77,12 @@ impl FakeOwlogs {
                 .unwrap()
                 .clone();
             let count = logs.len();
+            let batch_id = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("x-owlogs-batch-id:"))
+                .map(|value| value.trim().to_owned())
+                .unwrap_or_default();
+            self.batch_ids.lock().unwrap().push(batch_id);
 
             let reply = self.replies.lock().unwrap().pop_front();
             let (status, extra, body) = match reply {
