@@ -15,7 +15,7 @@ Not on crates.io yet, so depend on the repository:
 
 ```toml
 [dependencies]
-owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust" }
+owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.1.0" }
 tracing-subscriber = "0.3"
 ```
 
@@ -43,7 +43,7 @@ Call `reporter.flush(timeout)` before the process exits.
 With the `laravel` feature, `owlogs_client::laravel::OwlogsMiddleware` logs what the layer cannot see:
 
 ```toml
-owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", features = ["laravel"] }
+owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.1.0", features = ["laravel"] }
 ```
 
 ```rust,ignore

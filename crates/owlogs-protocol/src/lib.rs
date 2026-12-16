@@ -1,6 +1,6 @@
 //! Wire format of `POST /api/owlogs/ingest`.
 //!
-//! Mirrors the payload the PHP agent (`skeylup/owlogs-agent`) sends today, so the
+//! Mirrors the payload the PHP agent (`skeylup/owlogs-agent-php`) sends today, so the
 //! Rust server accepts existing sites unchanged. `runtime` and `frames` are new,
 //! optional fields for non-PHP clients.
 
