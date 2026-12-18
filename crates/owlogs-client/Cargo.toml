@@ -1,6 +1,6 @@
 [package]
 name = "owlogs-client"
-version = "0.2.0"
+version = "0.4.0"
 description = "Sends logs from a Rust application to Owlogs."
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ publish = false
 flate2 = "1"
 owlogs-protocol.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }

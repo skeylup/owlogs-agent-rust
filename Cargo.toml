@@ -10,7 +10,7 @@ repository = "https://github.com/skeylup/owlogs-agent-rust"
 homepage = "https://www.owlogs.com"
 
 [workspace.dependencies]
-owlogs-protocol = { path = "crates/owlogs-protocol", version = "0.2.0" }
+owlogs-protocol = { path = "crates/owlogs-protocol", version = "0.4.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"

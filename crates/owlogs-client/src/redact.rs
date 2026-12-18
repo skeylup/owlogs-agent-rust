@@ -1,24 +1,44 @@
-//! Hides the values whose key looks like a secret before a row leaves the
-//! application, with the key patterns of the PHP agent.
+//! Hides secrets, payment, identity and one-time-code data before a row leaves the
+//! application, with the lists every Owlogs agent shares
+//! (`owlogs-protocol/contract/redaction.json`).
 
 use owlogs_protocol::LogRecord;
+use owlogs_protocol::redaction::{KeyMatcher, MASK, scrub};
 use serde_json::Value;
 
-const MASK: &str = "********";
+/// What a [`crate::Reporter`] hides: the keys of [`KeyMatcher`], and card numbers, IBANs and
+/// JWTs found in any other text value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redaction {
+    keys: KeyMatcher,
+    values: bool,
+}
 
-/// A key holding one of these, whatever its case, has its value hidden.
-pub const DEFAULT_KEYS: [&str; 8] = [
-    "password",
-    "secret",
-    "token",
-    "key",
-    "authorization",
-    "cookie",
-    "credit_card",
-    "two_factor",
-];
+impl Default for Redaction {
+    fn default() -> Self {
+        Self::new(true, &[], true)
+    }
+}
 
-pub(crate) fn redact(record: &mut LogRecord, keys: &[String]) {
+impl Redaction {
+    /// `builtin`: the shared list; `extra`: the application's own key patterns, added to it;
+    /// `values`: the card, IBAN and JWT detectors.
+    pub fn new(builtin: bool, extra: &[String], values: bool) -> Self {
+        Self {
+            keys: KeyMatcher::new(builtin, extra),
+            values,
+        }
+    }
+
+    fn is_off(&self) -> bool {
+        self.keys.is_empty() && !self.values
+    }
+}
+
+pub(crate) fn redact(record: &mut LogRecord, redaction: &Redaction) {
+    if redaction.is_off() {
+        return;
+    }
     for value in [
         &mut record.context,
         &mut record.extra,
@@ -29,46 +49,76 @@ pub(crate) fn redact(record: &mut LogRecord, keys: &[String]) {
     .into_iter()
     .flatten()
     {
-        hide(value, keys);
+        hide(value, redaction);
     }
     if let Some(uri) = &mut record.uri {
-        *uri = hide_query(uri, keys);
+        *uri = hide_query(uri, redaction);
     }
 }
 
-fn sensitive(name: &str, keys: &[String]) -> bool {
-    let name = name.to_lowercase();
-    keys.iter().any(|key| name.contains(&key.to_lowercase()))
-}
-
-fn hide(value: &mut Value, keys: &[String]) {
+fn hide(value: &mut Value, redaction: &Redaction) {
     match value {
         Value::Object(map) => {
             for (name, item) in map.iter_mut() {
-                if sensitive(name, keys) {
+                if redaction.keys.is_sensitive(name) {
                     *item = Value::from(MASK);
                 } else {
-                    hide(item, keys);
+                    hide(item, redaction);
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| hide(item, keys)),
+        Value::Array(items) => items.iter_mut().for_each(|item| hide(item, redaction)),
+        Value::String(text) if redaction.values => {
+            if let Some(scrubbed) = scrub(text) {
+                *text = scrubbed;
+            }
+        }
         _ => {}
     }
 }
 
-fn hide_query(uri: &str, keys: &[String]) -> String {
+fn hide_query(uri: &str, redaction: &Redaction) -> String {
     let Some((path, query)) = uri.split_once('?') else {
         return uri.to_owned();
     };
     let query: Vec<String> = query
         .split('&')
         .map(|part| match part.split_once('=') {
-            Some((name, _)) if sensitive(name, keys) => format!("{name}={MASK}"),
+            Some((name, _)) if redaction.keys.is_sensitive(&percent_decoded(name)) => {
+                format!("{name}={MASK}")
+            }
             _ => part.to_owned(),
         })
         .collect();
     format!("{path}?{}", query.join("&"))
+}
+
+/// A query parameter's name as the application reads it (`pass%77ord` is `password`); the raw
+/// name when it is not valid percent-encoded UTF-8.
+fn percent_decoded(name: &str) -> std::borrow::Cow<'_, str> {
+    if !name.contains(['%', '+']) {
+        return std::borrow::Cow::Borrowed(name);
+    }
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = |at: usize| bytes.get(at).and_then(|byte| (*byte as char).to_digit(16));
+        match bytes[index] {
+            b'%' => match (hex(index + 1), hex(index + 2)) {
+                (Some(high), Some(low)) => {
+                    out.push((high * 16 + low) as u8);
+                    index += 3;
+                    continue;
+                }
+                _ => out.push(b'%'),
+            },
+            b'+' => out.push(b' '),
+            byte => out.push(byte),
+        }
+        index += 1;
+    }
+    String::from_utf8(out).map_or(std::borrow::Cow::Borrowed(name), std::borrow::Cow::Owned)
 }
 
 #[cfg(test)]
@@ -77,8 +127,8 @@ mod tests {
 
     use super::*;
 
-    fn keys() -> Vec<String> {
-        DEFAULT_KEYS.map(str::to_owned).to_vec()
+    fn keys() -> Redaction {
+        Redaction::default()
     }
 
     #[test]
@@ -120,6 +170,21 @@ mod tests {
     }
 
     #[test]
+    fn percent_encoded_parameter_names_are_decoded_before_matching() {
+        let mut record = LogRecord {
+            uri: Some("/a?pass%77ord=x&q=%ZZ&ok=1".to_owned()),
+            ..LogRecord::default()
+        };
+
+        redact(&mut record, &keys());
+
+        assert_eq!(
+            record.uri.as_deref(),
+            Some("/a?pass%77ord=********&q=%ZZ&ok=1")
+        );
+    }
+
+    #[test]
     fn every_free_form_field_is_covered_and_the_keys_are_configurable() {
         let secret = || Some(json!({ "pin": "1234", "password": "kept" }));
         let mut record = LogRecord {
@@ -131,7 +196,10 @@ mod tests {
             ..LogRecord::default()
         };
 
-        redact(&mut record, &["PIN".to_owned()]);
+        redact(
+            &mut record,
+            &Redaction::new(false, &["PIN".to_owned()], false),
+        );
 
         let hidden = Some(json!({ "pin": MASK, "password": "kept" }));
         assert_eq!(record.extra, hidden);
@@ -141,7 +209,68 @@ mod tests {
         assert_eq!(record.uri.as_deref(), Some("/no-query"));
 
         record.extra = secret();
-        redact(&mut record, &[]);
+        redact(&mut record, &Redaction::new(false, &[], false));
         assert_eq!(record.extra, secret());
+    }
+
+    #[test]
+    fn payment_one_time_codes_and_cashier_columns_are_hidden_by_default() {
+        let mut record = LogRecord {
+            request_input: Some(json!({
+                "type": "payment_intent.succeeded",
+                "data": { "object": {
+                    "amount": 1200,
+                    "payment_method_details": { "card": { "last4": "4242", "exp_month": 12 } },
+                    "billing_details": { "email": "ada@example.com" },
+                    "receipt_email": "ada@example.com",
+                } },
+            })),
+            context: Some(json!({
+                "user": { "id": 7, "pm_type": "visa", "pm_last_four": "4242", "stripe_id": "cus_1" },
+                "otp": "123456",
+                "shipping": "express",
+                "note": "card 4242 4242 4242 4242 on file",
+            })),
+            ..LogRecord::default()
+        };
+
+        redact(&mut record, &keys());
+
+        assert_eq!(
+            record.request_input,
+            Some(json!({
+                "type": "payment_intent.succeeded",
+                "data": { "object": {
+                    "amount": 1200,
+                    "payment_method_details": MASK,
+                    "billing_details": MASK,
+                    "receipt_email": MASK,
+                } },
+            }))
+        );
+        assert_eq!(
+            record.context,
+            Some(json!({
+                "user": { "id": 7, "pm_type": MASK, "pm_last_four": MASK, "stripe_id": MASK },
+                "otp": MASK,
+                "shipping": "express",
+                "note": "card ******** on file",
+            }))
+        );
+    }
+
+    #[test]
+    fn the_value_detectors_can_be_turned_off() {
+        let mut record = LogRecord {
+            context: Some(json!({ "note": "4242 4242 4242 4242" })),
+            ..LogRecord::default()
+        };
+
+        redact(&mut record, &Redaction::new(true, &[], false));
+
+        assert_eq!(
+            record.context,
+            Some(json!({ "note": "4242 4242 4242 4242" }))
+        );
     }
 }

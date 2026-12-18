@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod limits;
+pub mod redaction;
+pub mod rules;
 mod validation;
 
 pub use validation::{RowError, validate_row};

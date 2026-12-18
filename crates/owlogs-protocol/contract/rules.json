@@ -1,0 +1,660 @@
+{
+  "version": 1,
+  "description": "Cases every implementation of the interception rules (server, PHP agent, Go agent, Rust client) must give the same result on. `rules` are as GET /api/owlogs/rules sends them ({target, path, action}); `row` holds the fields of a log before, `expected` the same fields after. A dropped fixed field (ip, user_id, user_agent) is null. Agents never hash: `hash` rules are left out.",
+  "cases": [
+    {
+      "name": "mask a key by its path",
+      "rules": [
+        {
+          "target": "context",
+          "path": "user.email",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "context": {
+          "user": {
+            "email": "ada@example.com",
+            "id": 7
+          }
+        }
+      },
+      "expected": {
+        "context": {
+          "user": {
+            "email": "********",
+            "id": 7
+          }
+        }
+      }
+    },
+    {
+      "name": "drop a key and keep the others",
+      "rules": [
+        {
+          "target": "context",
+          "path": "phone",
+          "action": "drop"
+        }
+      ],
+      "row": {
+        "context": {
+          "a": 1,
+          "phone": "x",
+          "b": 2
+        }
+      },
+      "expected": {
+        "context": {
+          "a": 1,
+          "b": 2
+        }
+      }
+    },
+    {
+      "name": "keys are compared without case",
+      "rules": [
+        {
+          "target": "context",
+          "path": "user.EMAIL",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "context": {
+          "User": {
+            "Email": "a@x.io"
+          }
+        }
+      },
+      "expected": {
+        "context": {
+          "User": {
+            "Email": "********"
+          }
+        }
+      }
+    },
+    {
+      "name": "a star matches any key of one level",
+      "rules": [
+        {
+          "target": "context",
+          "path": "*.token",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "context": {
+          "a": {
+            "token": "1"
+          },
+          "b": {
+            "token": "2",
+            "other": 3
+          },
+          "c": {
+            "x": 1
+          },
+          "token": "top"
+        }
+      },
+      "expected": {
+        "context": {
+          "a": {
+            "token": "********"
+          },
+          "b": {
+            "token": "********",
+            "other": 3
+          },
+          "c": {
+            "x": 1
+          },
+          "token": "top"
+        }
+      }
+    },
+    {
+      "name": "a double star reaches every depth and crosses arrays",
+      "rules": [
+        {
+          "target": "json",
+          "path": "**.email",
+          "action": "partial"
+        }
+      ],
+      "row": {
+        "context": {
+          "email": "a@x.io",
+          "users": [
+            {
+              "email": "b@y.io",
+              "profile": {
+                "Email": "c@z.io"
+              }
+            }
+          ]
+        },
+        "extra": {
+          "Email": "d@w.io"
+        }
+      },
+      "expected": {
+        "context": {
+          "email": "***@x.io",
+          "users": [
+            {
+              "email": "***@y.io",
+              "profile": {
+                "Email": "***@z.io"
+              }
+            }
+          ]
+        },
+        "extra": {
+          "Email": "***@w.io"
+        }
+      }
+    },
+    {
+      "name": "a last star reaches the plain values of an array",
+      "rules": [
+        {
+          "target": "context",
+          "path": "emails.*",
+          "action": "partial"
+        },
+        {
+          "target": "context",
+          "path": "phones.*",
+          "action": "drop"
+        }
+      ],
+      "row": {
+        "context": {
+          "emails": [
+            "a@x.io",
+            "b@y.io"
+          ],
+          "phones": [
+            "+33612345678",
+            {
+              "n": 1
+            }
+          ]
+        }
+      },
+      "expected": {
+        "context": {
+          "emails": [
+            "***@x.io",
+            "***@y.io"
+          ],
+          "phones": [
+            {}
+          ]
+        }
+      }
+    },
+    {
+      "name": "a rule on a key hides everything under it",
+      "rules": [
+        {
+          "target": "context",
+          "path": "user",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "context": {
+          "user": {
+            "email": "a@x.io",
+            "id": 1
+          },
+          "other": 1
+        }
+      },
+      "expected": {
+        "context": {
+          "user": "********",
+          "other": 1
+        }
+      }
+    },
+    {
+      "name": "partial keeps the shape of a value, never a whole text",
+      "rules": [
+        {
+          "target": "context",
+          "path": "*",
+          "action": "partial"
+        }
+      ],
+      "row": {
+        "context": {
+          "email": "ada@example.com",
+          "name": "Ada Lovelace",
+          "state": "paid",
+          "count": 12345,
+          "ip": "203.0.113.24",
+          "v6": "2001:db8:85a3::8a2e:370:7334",
+          "note": "merci @Jean, tel 0612345678",
+          "flag": true,
+          "nothing": null
+        }
+      },
+      "expected": {
+        "context": {
+          "email": "***@example.com",
+          "name": "Ad***ce",
+          "state": "********",
+          "count": "********",
+          "ip": "203.0.113.0",
+          "v6": "2001:db8:85a3::",
+          "note": "me***78",
+          "flag": "********",
+          "nothing": "********"
+        }
+      }
+    },
+    {
+      "name": "a value already hidden is not hidden again",
+      "rules": [
+        {
+          "target": "context",
+          "path": "email",
+          "action": "mask"
+        },
+        {
+          "target": "context",
+          "path": "email",
+          "action": "partial"
+        }
+      ],
+      "row": {
+        "context": {
+          "email": "a@x.io"
+        }
+      },
+      "expected": {
+        "context": {
+          "email": "********"
+        }
+      }
+    },
+    {
+      "name": "partial twice gives the same value",
+      "rules": [
+        {
+          "target": "context",
+          "path": "email",
+          "action": "partial"
+        },
+        {
+          "target": "context",
+          "path": "email",
+          "action": "partial"
+        }
+      ],
+      "row": {
+        "context": {
+          "email": "ada@example.com"
+        }
+      },
+      "expected": {
+        "context": {
+          "email": "***@example.com"
+        }
+      }
+    },
+    {
+      "name": "agents leave hash rules to the server",
+      "rules": [
+        {
+          "target": "context",
+          "path": "email",
+          "action": "hash"
+        },
+        {
+          "target": "context",
+          "path": "id",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "context": {
+          "email": "a@x.io",
+          "id": 5
+        }
+      },
+      "expected": {
+        "context": {
+          "email": "a@x.io",
+          "id": "********"
+        }
+      }
+    },
+    {
+      "name": "fixed fields",
+      "rules": [
+        {
+          "target": "ip",
+          "path": null,
+          "action": "partial"
+        },
+        {
+          "target": "user_agent",
+          "path": null,
+          "action": "drop"
+        },
+        {
+          "target": "user_id",
+          "path": null,
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "ip": "203.0.113.24",
+        "user_agent": "Mozilla/5.0",
+        "user_id": 42,
+        "extra": {
+          "user": {
+            "id": 42,
+            "name": "Ada"
+          }
+        }
+      },
+      "expected": {
+        "ip": "203.0.113.0",
+        "user_agent": null,
+        "user_id": "********",
+        "extra": {
+          "user": {
+            "id": "********",
+            "name": "Ada"
+          }
+        }
+      }
+    },
+    {
+      "name": "an IPv6 address is kept to its network",
+      "rules": [
+        {
+          "target": "ip",
+          "path": null,
+          "action": "partial"
+        }
+      ],
+      "row": {
+        "ip": "2001:db8:85a3:0:0:8a2e:370:7334"
+      },
+      "expected": {
+        "ip": "2001:db8:85a3::"
+      }
+    },
+    {
+      "name": "url parameters are read decoded and written encoded",
+      "rules": [
+        {
+          "target": "uri",
+          "path": "email",
+          "action": "drop"
+        },
+        {
+          "target": "uri",
+          "path": "name",
+          "action": "partial"
+        },
+        {
+          "target": "uri",
+          "path": "token",
+          "action": "mask"
+        },
+        {
+          "target": "uri",
+          "path": "access_token",
+          "action": "drop"
+        }
+      ],
+      "row": {
+        "uri": "/reset?email=ada%40example.com&step=2&name=Ada+Lovelace%21&token=abc#access_token=x&state=1"
+      },
+      "expected": {
+        "uri": "/reset?step=2&name=Ad***e%21&token=********#state=1"
+      }
+    },
+    {
+      "name": "a star names every url parameter",
+      "rules": [
+        {
+          "target": "uri",
+          "path": "*",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "uri": "/a?x=1&y=2"
+      },
+      "expected": {
+        "uri": "/a?x=********&y=********"
+      }
+    },
+    {
+      "name": "a url without a named parameter is left as it is",
+      "rules": [
+        {
+          "target": "uri",
+          "path": "email",
+          "action": "drop"
+        }
+      ],
+      "row": {
+        "uri": "/a?x=1#top"
+      },
+      "expected": {
+        "uri": "/a?x=1#top"
+      }
+    },
+    {
+      "name": "json covers every json column but not the url",
+      "rules": [
+        {
+          "target": "json",
+          "path": "secret",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "context": {
+          "secret": "a"
+        },
+        "extra": {
+          "secret": "b"
+        },
+        "request_input": {
+          "secret": "c"
+        },
+        "job_props": {
+          "secret": "d"
+        },
+        "measures": {
+          "secret": "e"
+        },
+        "breadcrumbs": [
+          {
+            "secret": "f"
+          }
+        ],
+        "uri": "/a?secret=g"
+      },
+      "expected": {
+        "context": {
+          "secret": "********"
+        },
+        "extra": {
+          "secret": "********"
+        },
+        "request_input": {
+          "secret": "********"
+        },
+        "job_props": {
+          "secret": "********"
+        },
+        "measures": {
+          "secret": "********"
+        },
+        "breadcrumbs": [
+          {
+            "secret": "********"
+          }
+        ],
+        "uri": "/a?secret=g"
+      }
+    },
+    {
+      "name": "a rule names one column",
+      "rules": [
+        {
+          "target": "extra",
+          "path": "email",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "context": {
+          "email": "a"
+        },
+        "extra": {
+          "email": "b"
+        }
+      },
+      "expected": {
+        "context": {
+          "email": "a"
+        },
+        "extra": {
+          "email": "********"
+        }
+      }
+    },
+    {
+      "name": "rules that do not parse are skipped",
+      "rules": [
+        {
+          "target": "nowhere",
+          "path": "a",
+          "action": "mask"
+        },
+        {
+          "target": "context",
+          "path": "a",
+          "action": "explode"
+        },
+        {
+          "target": "context",
+          "path": null,
+          "action": "mask"
+        },
+        {
+          "target": "context",
+          "path": "a..b",
+          "action": "mask"
+        },
+        {
+          "target": "context",
+          "path": "**.**.x",
+          "action": "mask"
+        },
+        {
+          "target": "context",
+          "path": "a.**",
+          "action": "mask"
+        },
+        {
+          "target": "context",
+          "path": "a.b*",
+          "action": "mask"
+        },
+        {
+          "target": "context",
+          "path": "keep",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "context": {
+          "a": {
+            "b": 1,
+            "x": 2
+          },
+          "keep": 3
+        }
+      },
+      "expected": {
+        "context": {
+          "a": {
+            "b": 1,
+            "x": 2
+          },
+          "keep": "********"
+        }
+      }
+    },
+    {
+      "name": "numbers and objects are hidden whole",
+      "rules": [
+        {
+          "target": "context",
+          "path": "n",
+          "action": "mask"
+        },
+        {
+          "target": "context",
+          "path": "obj",
+          "action": "partial"
+        }
+      ],
+      "row": {
+        "context": {
+          "n": 5,
+          "obj": {
+            "a": 1
+          }
+        }
+      },
+      "expected": {
+        "context": {
+          "n": "********",
+          "obj": "********"
+        }
+      }
+    },
+    {
+      "name": "breadcrumbs are an array of objects",
+      "rules": [
+        {
+          "target": "breadcrumbs",
+          "path": "message",
+          "action": "mask"
+        }
+      ],
+      "row": {
+        "breadcrumbs": [
+          {
+            "message": "x",
+            "category": "y"
+          }
+        ]
+      },
+      "expected": {
+        "breadcrumbs": [
+          {
+            "message": "********",
+            "category": "y"
+          }
+        ]
+      }
+    }
+  ]
+}

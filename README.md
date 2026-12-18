@@ -15,7 +15,7 @@ Not on crates.io yet, so depend on the repository:
 
 ```toml
 [dependencies]
-owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.2.0" }
+owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.4.0" }
 tracing-subscriber = "0.3"
 ```
 
@@ -81,7 +81,7 @@ A unit of work is a `tracing` span named `request`, `command`, `scheduled_task` 
 With the `laravel` feature, `owlogs_client::laravel::OwlogsMiddleware` logs what the layer cannot see:
 
 ```toml
-owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.2.0", features = ["laravel"] }
+owlogs-client = { git = "https://github.com/skeylup/owlogs-agent-rust", tag = "v0.4.0", features = ["laravel"] }
 ```
 
 ```rust,ignore
@@ -153,7 +153,22 @@ Rows are posted as gzipped JSON to the URL you configure, with your key in the `
 - for errors, a stack trace;
 - `APP_NAME`, `APP_ENV`, `APP_URL` and the git SHA when set.
 
-Values whose key contains `password`, `secret`, `token`, `key`, `authorization`, `cookie`, `credit_card` or `two_factor` are replaced by `********` in fields and query strings (`Config::redact_keys`). **Messages, errors and stack traces are sent as written.**
+Before a row is queued, the values of sensitive keys are replaced by `********` in fields and query strings. The list is shared by every Owlogs agent (`owlogs_protocol::redaction`): secrets (password, token, key, signature, session id, DSN…), payment data (card, cvc/cvv, expiry, last4, IBAN, BIC, account numbers, Stripe and Cashier fields), one-time codes and 2FA (otp, totp, mfa, pin, recovery codes) and identity numbers (ssn, nir, passport, tax id). Keys are compared segment by segment, case and separators aside (`cardNumber` = `card_number`; `pin` never matches `shipping`). Card numbers, IBANs and JWTs are also hidden inside any other text value.
+
+- `Config::redact_keys` / `OWLOGS_REDACT_KEYS` (comma separated): your own patterns, added to the list;
+- `Config::redact_builtin = false` / `OWLOGS_REDACT_BUILTIN=false`: only your patterns;
+- `Config::redact_values = false` / `OWLOGS_REDACT_VALUES=false`: no card, IBAN or JWT detection in values.
+
+**Messages, errors and stack traces are sent as written.**
+
+### Rules of your workspace
+
+The Privacy page of your workspace can drop, mask, hash or partly keep a field (a key of the context, a query parameter, the IP, the user ID, the user agent). The client fetches the rules that do not need a secret (everything but `hash`) from `…/api/owlogs/rules` with your API key, once at the start and every 10 minutes, and applies them to each batch just before it is sent: what a rule hides never leaves your server. The server applies the same rules again to what it receives, so a row sent before the rules arrived, or by an older client, is cleaned too.
+
+- Fetching happens in the background: logging and `flush` never wait for it. If the server does not answer (or answers something else), the last good rules stay in force.
+- The first batches, those replayed from the spool and those queued before the first answer leave as they were logged: the server applies the rules to them. The spool (`OWLOGS_SPOOL_DIR`) keeps rows as logged, before the rules.
+- A rule that partly keeps a value after a `hash` rule on the same field stays on the server (it hashes the whole value first).
+- `OWLOGS_RULES=false` turns the fetch off; `OWLOGS_RULES_URL` sets another address (by default the ingest URL with `/ingest` replaced by `/rules`).
 
 When `OWLOGS_SPOOL_DIR` is set, batches that could not be sent are written to that folder and sent again later.
 

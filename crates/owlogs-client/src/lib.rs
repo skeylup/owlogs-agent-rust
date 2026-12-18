@@ -17,6 +17,7 @@ pub mod layer;
 pub mod measure;
 pub mod redact;
 pub mod reporter;
+pub mod rules;
 pub mod spool;
 pub mod stacktrace;
 pub mod time;

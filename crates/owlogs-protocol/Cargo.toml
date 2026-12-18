@@ -1,6 +1,6 @@
 [package]
 name = "owlogs-protocol"
-version = "0.2.0"
+version = "0.4.0"
 description = "Wire format shared by the Owlogs ingest API and its clients."
 edition.workspace = true
 rust-version.workspace = true
@@ -13,3 +13,10 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+hmac = { version = "0.12", optional = true }
+sha2 = { version = "0.10", optional = true }
+hex = { version = "0.4", optional = true }
+
+[features]
+# The `hash` action (server only: the agents never hold a workspace's key).
+keyed-hash = ["dep:hmac", "dep:sha2", "dep:hex"]

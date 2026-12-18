@@ -13,6 +13,7 @@ use owlogs_protocol::{LogRecord, MAX_LOGS_PER_REQUEST, limits};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 
+use crate::rules::{self, FetchTask, Rules};
 use crate::spool::Spool;
 use crate::{Client, Pause, SendError, redact};
 
@@ -78,9 +79,23 @@ pub struct Config {
     /// Folder where batches the network kept refusing, and the rows left at
     /// shutdown, are kept and sent again later. Off when `None`.
     pub spool_dir: Option<PathBuf>,
-    /// Key patterns whose values are hidden before a row is queued; see
-    /// [`redact::DEFAULT_KEYS`]. An empty list turns redaction off.
+    /// The application's own key patterns, hidden before a row is queued on top of the
+    /// shared list (`owlogs_protocol::redaction`): a key holding one of them, separators
+    /// and case aside, has its value replaced by `********`.
     pub redact_keys: Vec<String>,
+    /// The shared list of secret, payment, identity and one-time-code keys. `false` keeps only
+    /// [`Self::redact_keys`].
+    pub redact_builtin: bool,
+    /// Card numbers (Luhn), IBANs and JWTs are hidden in any other text value.
+    pub redact_values: bool,
+    /// Fetch the workspace's interception rules from the server and apply them to each batch
+    /// before it is sent (see [`crate::rules`]).
+    pub rules: bool,
+    /// Where the rules are fetched from, when it is not the ingest URL with `/rules` for
+    /// `/ingest`.
+    pub rules_url: Option<String>,
+    /// How often the rules are asked for again (at least [`rules::MIN_REFRESH`]).
+    pub rules_refresh: Duration,
 }
 
 impl Default for Config {
@@ -92,7 +107,12 @@ impl Default for Config {
             max_attempts: 5,
             defaults: Defaults::default(),
             spool_dir: None,
-            redact_keys: redact::DEFAULT_KEYS.map(str::to_owned).to_vec(),
+            redact_keys: Vec::new(),
+            redact_builtin: true,
+            redact_values: true,
+            rules: true,
+            rules_url: None,
+            rules_refresh: Duration::from_secs(600),
         }
     }
 }
@@ -127,7 +147,7 @@ pub struct Stats {
 pub struct Reporter {
     commands: mpsc::Sender<Command>,
     stats: Arc<Stats>,
-    redact_keys: Arc<[String]>,
+    redaction: Arc<redact::Redaction>,
     /// The task not started yet ([`Reporter::start_on_thread`]).
     launch: Option<Launch>,
 }
@@ -146,7 +166,7 @@ impl Reporter {
     /// up its logger before its runtime starts): the first row starts the task, on a thread of
     /// its own. Nothing runs before it.
     pub fn start_on_thread(endpoint: String, api_key: String, config: Config) -> Self {
-        let (commands, receiver, config, stats, redact_keys) = Self::channel(config);
+        let (commands, receiver, config, stats, redaction) = Self::channel(config);
         let sent = Arc::clone(&stats);
         let launch: Box<dyn FnOnce() + Send> = Box::new(move || {
             let spawned = std::thread::Builder::new()
@@ -167,18 +187,18 @@ impl Reporter {
         Self {
             commands,
             stats,
-            redact_keys,
+            redaction,
             launch: Some(Arc::new(Mutex::new(Some(launch)))),
         }
     }
 
     fn prepare(client: Client, config: Config) -> (Self, Worker, mpsc::Receiver<Command>) {
-        let (commands, receiver, config, stats, redact_keys) = Self::channel(config);
+        let (commands, receiver, config, stats, redaction) = Self::channel(config);
         let worker = Worker::new(client, config, Arc::clone(&stats));
         let reporter = Self {
             commands,
             stats,
-            redact_keys,
+            redaction,
             launch: None,
         };
         (reporter, worker, receiver)
@@ -192,7 +212,7 @@ impl Reporter {
         mpsc::Receiver<Command>,
         Config,
         Arc<Stats>,
-        Arc<[String]>,
+        Arc<redact::Redaction>,
     ) {
         // Out of range settings must not panic the application.
         config.max_buffer = config.max_buffer.clamp(1, Semaphore::MAX_PERMITS);
@@ -200,8 +220,12 @@ impl Reporter {
             .flush_interval
             .clamp(MIN_FLUSH_INTERVAL, MAX_FLUSH_INTERVAL);
         let (commands, receiver) = mpsc::channel(config.max_buffer);
-        let redact_keys: Arc<[String]> = config.redact_keys.clone().into();
-        (commands, receiver, config, Arc::default(), redact_keys)
+        let redaction = Arc::new(redact::Redaction::new(
+            config.redact_builtin,
+            &config.redact_keys,
+            config.redact_values,
+        ));
+        (commands, receiver, config, Arc::default(), redaction)
     }
 
     /// Starts the thread of [`Self::start_on_thread`], once.
@@ -217,7 +241,11 @@ impl Reporter {
 
     /// Starts a reporter configured like the PHP agent: `OWLOGS_API_KEY`,
     /// `OWLOGS_INGEST_URL` (full URL), optional `OWLOGS_ENABLED` and
-    /// `OWLOGS_BATCH_SIZE`. `None` when disabled or not configured.
+    /// `OWLOGS_BATCH_SIZE`; `OWLOGS_REDACT_KEYS` (extra key patterns, comma separated),
+    /// `OWLOGS_REDACT_BUILTIN=false` and `OWLOGS_REDACT_VALUES=false` tune the redaction;
+    /// `OWLOGS_RULES=false` turns the server's interception rules off and `OWLOGS_RULES_URL`
+    /// sets where they are fetched from.
+    /// `None` when disabled or not configured.
     pub fn from_env() -> Option<Self> {
         let read = |name: &str| {
             std::env::var(name)
@@ -238,12 +266,27 @@ impl Reporter {
             config.batch_size = size;
         }
         config.spool_dir = read("OWLOGS_SPOOL_DIR").map(PathBuf::from);
+        let off = |name: &str| {
+            read(name).is_some_and(|value| matches!(value.trim(), "false" | "0" | "off" | "no"))
+        };
+        if let Some(keys) = read("OWLOGS_REDACT_KEYS") {
+            config.redact_keys = keys
+                .split(',')
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        config.redact_builtin = !off("OWLOGS_REDACT_BUILTIN");
+        config.redact_values = !off("OWLOGS_REDACT_VALUES");
+        config.rules = !off("OWLOGS_RULES");
+        config.rules_url = read("OWLOGS_RULES_URL");
         Some(Self::start(client, config))
     }
 
     /// Queues a row. When the queue is full the row is dropped and counted.
     pub fn report(&self, mut record: LogRecord) {
-        redact::redact(&mut record, &self.redact_keys);
+        redact::redact(&mut record, &self.redaction);
         self.wake();
         if self
             .commands
@@ -257,7 +300,7 @@ impl Reporter {
     /// Queues a row, waiting for room in the queue instead of dropping it
     /// (for producers that can slow down, such as a pipe).
     pub async fn report_async(&self, mut record: LogRecord) {
-        redact::redact(&mut record, &self.redact_keys);
+        redact::redact(&mut record, &self.redaction);
         self.wake();
         if self
             .commands
@@ -273,7 +316,7 @@ impl Reporter {
     /// [`Finished`].
     #[cfg(feature = "tracing-layer")]
     pub(crate) fn finish(&self, mut row: LogRecord, nested: Vec<String>, alone: bool) {
-        redact::redact(&mut row, &self.redact_keys);
+        redact::redact(&mut row, &self.redaction);
         self.wake();
         let finished = Finished { row, nested, alone };
         if self
@@ -323,6 +366,10 @@ struct Worker {
     /// Rows and id of the batch put back at the head of the buffer: it is sent
     /// again as it was, under the same id, since the server may have stored it.
     unsent: Option<(usize, String)>,
+    /// The workspace's interception rules, applied to a batch as it is sent.
+    rules: Arc<Rules>,
+    /// The task that keeps them fresh; it stops with the worker.
+    fetching: Option<FetchTask>,
 }
 
 impl Worker {
@@ -339,13 +386,34 @@ impl Worker {
             attempts: 0,
             stats,
             unsent: None,
+            rules: Arc::default(),
+            fetching: None,
         }
+    }
+
+    /// Starts fetching the rules, once, unless they are off or there is nowhere to fetch from.
+    fn fetch_rules(&mut self) {
+        if !self.config.rules || self.fetching.is_some() {
+            return;
+        }
+        let Some(url) = rules::rules_url(&self.client.endpoint, self.config.rules_url.as_deref())
+        else {
+            return;
+        };
+        let task = rules::keep_fresh(
+            self.client.clone(),
+            url,
+            Arc::clone(&self.rules),
+            self.config.rules_refresh.max(rules::MIN_REFRESH),
+        );
+        self.fetching = Some(FetchTask(tokio::spawn(task)));
     }
 
     async fn run(mut self, mut receiver: mpsc::Receiver<Command>) {
         let mut ticker = tokio::time::interval(self.config.flush_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.replay_spool();
+        self.fetch_rules();
 
         loop {
             tokio::select! {
@@ -482,7 +550,11 @@ impl Worker {
         };
         let batch: Vec<LogRecord> = self.buffer.drain(..count).collect();
 
-        match self.client.send_named(batch.clone(), &id).await {
+        match self
+            .client
+            .send_named(self.rules.outgoing(&batch), &id)
+            .await
+        {
             Ok(accepted) => {
                 self.attempts = 0;
                 self.next_size = self.batch_size;
@@ -625,6 +697,8 @@ mod thread_tests {
         );
         let config = Config {
             flush_interval: Duration::from_millis(20),
+            // The first request this test reads is the one that carries the row.
+            rules: false,
             ..Config::default()
         };
         let reporter = Reporter::start_on_thread(url, "owl_test".to_owned(), config);
