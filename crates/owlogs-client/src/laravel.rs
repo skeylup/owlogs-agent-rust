@@ -190,7 +190,9 @@ fn enabled(name: &str) -> bool {
 /// The job middleware that does what Laravel Rust gives a package no hook
 /// for: it names the attempt before `handle` runs, so that the jobs it
 /// dispatches hang under it even when it logs nothing, and logs its start and
-/// its end.
+/// its end. A failed attempt is `job.exception`, a warning (an error on the
+/// sync connection): the framework reports a job that fails for good as an
+/// error, and Laravel Rust has no `job.failed` line to log.
 ///
 /// ```ignore
 /// #[job]
@@ -204,7 +206,7 @@ fn enabled(name: &str) -> bool {
 pub struct TraceJob;
 
 impl JobMiddleware for TraceJob {
-    async fn handle(self, _attempt: &Attempt, next: JobNext) -> laravel_http::Result<()> {
+    async fn handle(self, attempt: &Attempt, next: JobNext) -> laravel_http::Result<()> {
         let logs = enabled("OWLOGS_AUTO_JOBS");
         // Logged even when off the job's rows: it is what names the attempt.
         tracing::info!(target: JOB_TARGET, silent = !logs, "job.started");
@@ -212,7 +214,14 @@ impl JobMiddleware for TraceJob {
         if logs {
             match &result {
                 Ok(()) => tracing::info!(target: JOB_TARGET, "job.completed"),
-                Err(error) => tracing::error!(target: JOB_TARGET, %error, "job.exception"),
+                // The worker decides after this middleware whether the attempt is
+                // retried, and Attempt does not tell the tries left: a warning,
+                // since a job that fails for good is reported as an ERROR by the
+                // framework itself. Nothing retries a sync job: an error.
+                Err(error) if attempt.connection() == "sync" => {
+                    tracing::error!(target: JOB_TARGET, %error, "job.exception");
+                }
+                Err(error) => tracing::warn!(target: JOB_TARGET, %error, "job.exception"),
             }
         }
         result

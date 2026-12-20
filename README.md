@@ -129,7 +129,9 @@ Application::configure().with_events(|events, _| {
 
 A job that has other middleware lists them together, `TraceJob` first, as a tuple: `(TraceJob, TheOtherOne)`.
 
-**Not available in Laravel Rust:** a `job.dispatched` line, the framework telling packages nothing when a job is dispatched. Log it yourself where it matters: `tracing::info!("job.dispatched: ImportStock");`.
+**Not available in Laravel Rust:** a `job.dispatched` line, the framework telling packages nothing when a job is dispatched. Log it yourself where it matters: `tracing::info!("job.dispatched: ImportStock");`. Nor a `job.failed` line, nor `http.error` and `http.connection_failed` lines: the client does not listen to the framework's HTTP client.
+
+**Levels:** `job.exception` is a WARNING, an ERROR on the `sync` connection. The attempt does not tell how many tries are left and the worker decides after the middleware, so the line cannot know whether the job will be retried; a job that fails for good is already reported as an ERROR by the framework itself, which is the line to alert on.
 
 Without the feature, a request and each job are traces of their own. The layer still turns Laravel Rust's queue warnings into `job.released_after_exception: <job>` (WARNING) and adds `job.timed_out: <job>` (ERROR) for a job stopped by its timeout.
 
