@@ -21,10 +21,10 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
 # Laravel Rust's HTTP crate, for the `laravel` middleware (its library is named `laravel` too).
-laravel-http = { package = "laravel-rust-http", version = "=0.3.0", default-features = false, optional = true }
+laravel-http = { package = "laravel-rust-http", version = "=0.5.0", default-features = false, optional = true }
 # Its job middleware and event listeners, which the application adds itself.
-laravel-queue = { package = "laravel-rust-queue", version = "=0.3.0", default-features = false, optional = true }
-laravel-events = { package = "laravel-rust-events", version = "=0.3.0", default-features = false, optional = true }
+laravel-queue = { package = "laravel-rust-queue", version = "=0.5.0", default-features = false, optional = true }
+laravel-events = { package = "laravel-rust-events", version = "=0.5.0", default-features = false, optional = true }
 
 [features]
 default = ["tracing-layer"]
